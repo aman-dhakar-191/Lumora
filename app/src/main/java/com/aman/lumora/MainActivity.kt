@@ -38,7 +38,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private data class GalleryPhoto(val id: Long, val uri: Uri, val name: String, val date: Long)
+data class GalleryPhoto(val id: Long, val uri: Uri, val name: String, val date: Long)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,6 +66,7 @@ private fun LumoraApp() {
     var selectedTab by remember { mutableStateOf("Photos") }
     var search by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
+    var selectedPhoto by remember { mutableStateOf<GalleryPhoto?>(null) }
 
     val permissions = remember {
         if (Build.VERSION.SDK_INT >= 34) arrayOf(
@@ -193,7 +194,7 @@ private fun LumoraApp() {
                             AsyncImage(
                                 model = photo.uri,
                                 contentDescription = photo.name,
-                                modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp)),
+                                modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp)).clickable { selectedPhoto = photo },
                                 contentScale = ContentScale.Crop
                             )
                         }
@@ -219,6 +220,13 @@ private fun LumoraApp() {
                 }
             }
         }
+    }
+    selectedPhoto?.let { photo ->
+        PhotoViewer(
+            photos = photos,
+            initialPhotoId = photo.id,
+            onClose = { selectedPhoto = null }
+        )
     }
 }
 
