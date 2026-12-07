@@ -33,6 +33,16 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Prepare Android SDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$SDK/cmdline-tools" -name sdkmanager -type f | sort | tail -1)"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
@@ -50,7 +60,7 @@ jobs:
           elif [ -n "${INPUT_VERSION:-}" ]; then
             V="${INPUT_VERSION#v}"
           else
-            LAST="$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\\.[0-9]+\\.[0-9]+$' | head -1 || true)"
+            LAST="$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)"
             BASE="${LAST#v}"
             IFS=. read -r MAJOR MINOR PATCH <<< "${BASE:-0.0.0}"
             case "${BUMP:-patch}" in
@@ -60,7 +70,7 @@ jobs:
               *) echo "::error::Unknown version bump '$BUMP'"; exit 1 ;;
             esac
           fi
-          if ! [[ "$V" =~ ^[0-9]{1,2}\\.[0-9]{1,2}\\.[0-9]{1,2}$ ]]; then
+          if ! [[ "$V" =~ ^[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,2}$ ]]; then
             echo "::error::Version must look like 1.2.3 (each part 0-99), got '$V'"
             exit 1
           fi
@@ -95,7 +105,7 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          gradle --no-daemon test assembleRelease -PappVersionName="$VERSION" --stacktrace
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease -PappVersionName="$VERSION" --stacktrace
 
       - name: Verify signature and checksum
         id: apk
