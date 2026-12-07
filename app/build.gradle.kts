@@ -4,6 +4,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Release workflow supplies -PappVersionName from the vX.Y.Z tag.
+// Pack versionCode so Android always sees a monotonically increasing integer.
+val appVersionName = (findProperty("appVersionName") as String?)?.removePrefix("v") ?: "0.1.0"
+val versionParts = appVersionName.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+val (majorVersion, minorVersion, patchVersion) = (versionParts + List(3) { 0 }).take(3)
+val appVersionCode = majorVersion * 10_000 + minorVersion * 100 + patchVersion
+val signingKeystore = System.getenv("SIGNING_KEYSTORE_PATH")
+
 android {
     namespace = "com.aman.lumora"
     compileSdk = 36
@@ -12,8 +20,21 @@ android {
         applicationId = "com.aman.lumora"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
+    }
+
+    signingConfigs {
+        if (signingKeystore != null) {
+            create("release") {
+                storeFile = file(signingKeystore)
+                storePassword = System.getenv("SIGNING_STORE_PASSWORD")
+                keyAlias = System.getenv("SIGNING_KEY_ALIAS")
+                keyPassword = System.getenv("SIGNING_KEY_PASSWORD")
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
@@ -21,6 +42,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("release")
         }
         debug { applicationIdSuffix = ".debug" }
     }
