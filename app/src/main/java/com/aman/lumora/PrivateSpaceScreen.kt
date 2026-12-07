@@ -1,6 +1,6 @@
 package com.aman.lumora
 
-import android.app.Activity
+import androidx.fragment.app.FragmentActivity
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,7 +42,7 @@ private val privatePanel = Color(0xFF191C26)
 @Composable
 fun PrivateSpaceScreen() {
     val context = LocalContext.current
-    val activity = context as? Activity
+    val activity = context as? FragmentActivity
     val scope = rememberCoroutineScope()
     val store = remember { PrivateSpaceStore(context) }
     val security = remember { PrivateSpaceSecurity(context) }
