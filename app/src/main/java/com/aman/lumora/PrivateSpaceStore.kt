@@ -121,6 +121,10 @@ class PrivateSpaceStore(private val context: Context) {
         return output
     }
 
+    fun clearViewingCache() {
+        context.cacheDir.listFiles()?.filter { it.name.startsWith("private-preview-") }?.forEach { it.delete() }
+    }
+
     @Synchronized
     fun deleteAlbum(albumId: String) {
         val index = readIndex()
