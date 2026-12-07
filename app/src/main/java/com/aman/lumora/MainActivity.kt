@@ -124,7 +124,7 @@ private fun LumoraApp() {
             containerColor = Color(0xFF0F1118),
             bottomBar = {
                 NavigationBar(containerColor = Color(0xFF151821), contentColor = Color.White) {
-                    listOf("Photos" to Icons.Rounded.GridView, "Albums" to Icons.Rounded.FolderOpen).forEach { (label, icon) ->
+                    listOf("Photos" to Icons.Rounded.GridView, "Albums" to Icons.Rounded.FolderOpen, "Private" to Icons.Rounded.Lock).forEach { (label, icon) ->
                         NavigationBarItem(
                             selected = selectedTab == label,
                             onClick = { selectedTab = label; selectedAlbumId = null; search = "" },
@@ -146,6 +146,7 @@ private fun LumoraApp() {
                         Text("LUMORA", color = Color(0xFFC5A6FF), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
                         Text(when {
                             selectedTab == "Albums" && selectedAlbum != null -> selectedAlbum.value.first().albumName
+                            selectedTab == "Private" -> "Private Space."
                             selectedTab == "Albums" -> "Collections."
                             else -> "Your moments."
                         }, color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -187,6 +188,8 @@ private fun LumoraApp() {
                             Button(onClick = { permissionLauncher.launch(permissions) }) { Text("Grant access") }
                         }
                     }
+                } else if (selectedTab == "Private") {
+                    PrivateSpaceScreen()
                 } else if (selectedTab == "Photos") {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("All photos", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
