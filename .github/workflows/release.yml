@@ -1,0 +1,140 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version increase (patch = fixes, minor = features, major = breaking changes)"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+        required: true
+      version:
+        description: "Exact version instead (optional, e.g. 1.2.3)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Resolve version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          BUMP: ${{ inputs.bump }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != "workflow_dispatch" ]; then
+            V="${GITHUB_REF_NAME#v}"
+          elif [ -n "${INPUT_VERSION:-}" ]; then
+            V="${INPUT_VERSION#v}"
+          else
+            LAST="$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\\.[0-9]+\\.[0-9]+$' | head -1 || true)"
+            BASE="${LAST#v}"
+            IFS=. read -r MAJOR MINOR PATCH <<< "${BASE:-0.0.0}"
+            case "${BUMP:-patch}" in
+              major) V="$((MAJOR + 1)).0.0" ;;
+              minor) V="$MAJOR.$((MINOR + 1)).0" ;;
+              patch) V="$MAJOR.$MINOR.$((PATCH + 1))" ;;
+              *) echo "::error::Unknown version bump '$BUMP'"; exit 1 ;;
+            esac
+          fi
+          if ! [[ "$V" =~ ^[0-9]{1,2}\\.[0-9]{1,2}\\.[0-9]{1,2}$ ]]; then
+            echo "::error::Version must look like 1.2.3 (each part 0-99), got '$V'"
+            exit 1
+          fi
+          IFS=. read -r MAJOR MINOR PATCH <<< "$V"
+          if [ "$MINOR" -ge 100 ] || [ "$PATCH" -ge 100 ]; then
+            echo "::error::Minor and patch components must stay below 100 for versionCode packing."
+            exit 1
+          fi
+          if git rev-parse "v$V" >/dev/null 2>&1; then
+            echo "::error::Tag v$V already exists."
+            exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Resolved Lumora version: $V"
+
+      - name: Decode signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::KEYSTORE_BASE64 secret is missing."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/lumora-release.jks"
+          echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/lumora-release.jks" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gradle --no-daemon test assembleRelease -PappVersionName="$VERSION" --stacktrace
+
+      - name: Verify signature and checksum
+        id: apk
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          APK="Lumora-$VERSION.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK"
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          "$BT/apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/apk-signature.txt"
+          grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" "$RUNNER_TEMP/apk-signature.txt"
+          sha256sum "$APK" > "$APK.sha256"
+          echo "file=$APK" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: Lumora v${{ steps.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: |
+            ${{ steps.apk.outputs.file }}
+            ${{ steps.apk.outputs.file }}.sha256
+          body: |
+            Lumora ${{ steps.version.outputs.version }} — a private, local-first Android photo gallery.
+
+            - Signed universal APK for Android 8.0+
+            - Photos stay on-device; no cloud upload.
+            - SHA-256 checksum attached.
+
+      - name: Refresh Private App Store index
+        env:
+          STORE_DISPATCH_TOKEN: ${{ secrets.STORE_DISPATCH_TOKEN }}
+          GH_TOKEN: ${{ secrets.STORE_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "${STORE_DISPATCH_TOKEN:-}" ]; then
+            echo "::notice::STORE_DISPATCH_TOKEN is not configured; the store index will refresh on its 15-minute schedule."
+            exit 0
+          fi
+          gh api repos/aman-dhakar-191/private-app-store/dispatches -f event_type=app-released
