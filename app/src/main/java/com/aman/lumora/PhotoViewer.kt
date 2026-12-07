@@ -1,0 +1,131 @@
+package com.aman.lumora
+
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+
+@Composable
+fun PhotoViewer(
+    photos: List<GalleryPhoto>,
+    initialPhotoId: Long,
+    onClose: () -> Unit
+) {
+    if (photos.isEmpty()) return
+    val initialPage = remember(photos, initialPhotoId) {
+        photos.indexOfFirst { it.id == initialPhotoId }.coerceAtLeast(0)
+    }
+    val pagerState = rememberPagerState(
+        initialPage = initialPage,
+        pageCount = { photos.size }
+    )
+    val context = LocalContext.current
+
+    BackHandler(onBack = onClose)
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+                key = { page -> photos[page].id }
+            ) { page ->
+                val photo = photos[page]
+                var scale by remember(photo.id) { mutableFloatStateOf(1f) }
+                var offset by remember(photo.id) { mutableStateOf(Offset.Zero) }
+                val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+                    scale = (scale * zoomChange).coerceIn(1f, 5f)
+                    offset = if (scale > 1f) offset + panChange else Offset.Zero
+                }
+                AsyncImage(
+                    model = photo.uri,
+                    contentDescription = photo.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        }
+                        .transformable(transformState)
+                        .pointerInput(photo.id) {
+                            detectTapGestures(onDoubleTap = {
+                                if (scale > 1f) {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                } else {
+                                    scale = 2.5f
+                                }
+                            })
+                        }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)
+                    .statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Rounded.ArrowBack, contentDescription = "Close viewer", tint = Color.White)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(photos[pagerState.currentPage].name, color = Color.White,
+                        fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text("${pagerState.currentPage + 1} of ${photos.size}",
+                        color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
+                }
+                IconButton(onClick = {
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "image/*"
+                        putExtra(Intent.EXTRA_STREAM, photos[pagerState.currentPage].uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(share, "Share photo"))
+                }) {
+                    Icon(Icons.Rounded.Share, contentDescription = "Share photo", tint = Color.White)
+                }
+            }
+
+            Text(
+                "Swipe to browse  ·  Pinch to zoom",
+                color = Color.White.copy(alpha = 0.72f),
+                fontSize = 12.sp,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 18.dp)
+            )
+        }
+    }
+}
