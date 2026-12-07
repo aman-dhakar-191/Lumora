@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -67,6 +68,14 @@ private fun LumoraApp() {
     var loading by remember { mutableStateOf(false) }
     var selectedPhoto by remember { mutableStateOf<GalleryPhoto?>(null) }
     var selectedAlbumId by remember { mutableStateOf<String?>(null) }
+    val preferences = remember { context.getSharedPreferences("lumora_album_preferences", android.content.Context.MODE_PRIVATE) }
+    val pinnedAlbumIds = remember {
+        mutableStateListOf<String>().apply {
+            addAll(preferences.getStringSet("pinned_album_ids", emptySet()).orEmpty())
+        }
+    }
+    var albumSort by remember { mutableStateOf(preferences.getString("album_sort", "Name A–Z") ?: "Name A–Z") }
+    var showSortMenu by remember { mutableStateOf(false) }
 
     val permissions = remember {
         if (Build.VERSION.SDK_INT >= 34) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
@@ -91,7 +100,18 @@ private fun LumoraApp() {
     LaunchedEffect(hasAccess) { if (hasAccess) refreshPhotos() }
 
     val visiblePhotos = photos.filter { it.name.contains(search, ignoreCase = true) }
-    val albumEntries = photos.groupBy { it.albumId }.entries.sortedBy { it.value.firstOrNull()?.albumName?.lowercase().orEmpty() }
+    val albumEntries = photos.groupBy { it.albumId }.entries.sortedWith(
+        compareByDescending<Map.Entry<String, List<GalleryPhoto>>> { it.key in pinnedAlbumIds }
+            .thenBy {
+                when (albumSort) {
+                    "Most photos" -> ""
+                    "Recently updated" -> ""
+                    else -> it.value.firstOrNull()?.albumName?.lowercase().orEmpty()
+                }
+            }
+            .thenByDescending { if (albumSort == "Most photos") it.value.size else 0 }
+            .thenByDescending { if (albumSort == "Recently updated") it.value.maxOfOrNull { photo -> photo.date } ?: 0L else 0L }
+    )
     val selectedAlbum = albumEntries.firstOrNull { it.key == selectedAlbumId }
     val albumPhotos = selectedAlbum?.value.orEmpty().filter { it.name.contains(search, ignoreCase = true) }
 
@@ -198,24 +218,76 @@ private fun LumoraApp() {
                         }
                     }
                 } else {
-                    Text("Albums on this device", color = Color(0xFF9A9FB0), fontSize = 13.sp,
-                        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 8.dp))
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 20.dp, end = 18.dp, top = 14.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Albums on this device", color = Color(0xFF9A9FB0), fontSize = 13.sp)
+                        Spacer(Modifier.weight(1f))
+                        Box {
+                            TextButton(onClick = { showSortMenu = true }) {
+                                Icon(Icons.Rounded.Sort, contentDescription = null, tint = Color(0xFFC5A6FF), modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(albumSort, color = Color(0xFFC5A6FF), fontSize = 12.sp)
+                            }
+                            DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                                listOf("Name A–Z", "Most photos", "Recently updated").forEach { option ->
+                                    DropdownMenuItem(
+                                        text = { Text(option) },
+                                        onClick = {
+                                            albumSort = option
+                                            preferences.edit().putString("album_sort", option).apply()
+                                            showSortMenu = false
+                                        },
+                                        leadingIcon = {
+                                            if (albumSort == option) Icon(Icons.Rounded.Check, contentDescription = null)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (albumEntries.isEmpty()) EmptyGallery(loading)
                     else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 18.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(albumEntries, key = { it.key }) { entry ->
                             val albumItems = entry.value
                             val albumName = albumItems.firstOrNull()?.albumName?.ifBlank { "Other" } ?: "Other"
-                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF191C26))
-                                .clickable { selectedAlbumId = entry.key; search = "" }.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
+                            var showAlbumMenu by remember(entry.key) { mutableStateOf(false) }
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF191C26))
+                                    .combinedClickable(
+                                        onClick = { selectedAlbumId = entry.key; search = "" },
+                                        onLongClick = { showAlbumMenu = true }
+                                    ).padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 AsyncImage(albumItems.first().uri, "Preview of $albumName",
                                     Modifier.size(76.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop)
                                 Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                                    Text(albumName, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 16.sp)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(albumName, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 16.sp, maxLines = 1)
+                                        if (entry.key in pinnedAlbumIds) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Icon(Icons.Rounded.PushPin, contentDescription = "Pinned album",
+                                                tint = Color(0xFFC5A6FF), modifier = Modifier.size(14.dp))
+                                        }
+                                    }
                                     Text("${albumItems.size} photos", color = Color(0xFF9297A8), fontSize = 12.sp)
                                 }
                                 Icon(Icons.Rounded.ChevronRight, null, tint = Color(0xFF858B9D))
+                                DropdownMenu(expanded = showAlbumMenu, onDismissRequest = { showAlbumMenu = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (entry.key in pinnedAlbumIds) "Unpin album" else "Pin album") },
+                                        leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                                        onClick = {
+                                            if (entry.key in pinnedAlbumIds) pinnedAlbumIds.remove(entry.key)
+                                            else pinnedAlbumIds.add(entry.key)
+                                            preferences.edit().putStringSet("pinned_album_ids", pinnedAlbumIds.toSet()).apply()
+                                            showAlbumMenu = false
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
