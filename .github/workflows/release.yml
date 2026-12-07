@@ -79,7 +79,7 @@ jobs:
             echo "::error::Minor and patch components must stay below 100 for versionCode packing."
             exit 1
           fi
-          if git rev-parse "v$V" >/dev/null 2>&1; then
+          if [ "$EVENT" = "workflow_dispatch" ] && git rev-parse "v$V" >/dev/null 2>&1; then
             echo "::error::Tag v$V already exists."
             exit 1
           fi
