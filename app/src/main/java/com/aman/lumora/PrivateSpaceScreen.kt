@@ -110,7 +110,7 @@ fun PrivateSpaceScreen() {
             item {
                 Box(Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Rounded.FolderLock, contentDescription = null, tint = Color(0xFF777D90), modifier = Modifier.size(48.dp))
+                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = Color(0xFF777D90), modifier = Modifier.size(48.dp))
                         Spacer(Modifier.height(10.dp))
                         Text("No private albums yet", color = Color.White, fontWeight = FontWeight.Medium)
                         Text("Import a folder to keep its album grouping encrypted.", color = Color(0xFF9297A8), fontSize = 12.sp)
@@ -124,7 +124,7 @@ fun PrivateSpaceScreen() {
                         .background(Color(0xFF191C26)).padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.FolderLock, contentDescription = null, tint = Color(0xFFC5A6FF), modifier = Modifier.size(28.dp))
+                    Icon(Icons.Rounded.Folder, contentDescription = null, tint = Color(0xFFC5A6FF), modifier = Modifier.size(28.dp))
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(album.name, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 15.sp)
