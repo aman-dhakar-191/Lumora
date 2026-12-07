@@ -14,9 +14,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,7 +28,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -36,9 +37,10 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class GalleryPhoto(val id: Long, val uri: Uri, val name: String, val date: Long)
+data class GalleryPhoto(val id: Long, val uri: Uri, val name: String, val date: Long, val albumId: String, val albumName: String)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,59 +55,50 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun LumoraApp() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var photos by remember { mutableStateOf<List<GalleryPhoto>>(emptyList()) }
     var hasAccess by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(
-                context,
-                if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES
-                else Manifest.permission.READ_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED
-        )
+        mutableStateOf(ContextCompat.checkSelfPermission(context,
+            if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED)
     }
     var selectedTab by remember { mutableStateOf("Photos") }
     var search by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var selectedPhoto by remember { mutableStateOf<GalleryPhoto?>(null) }
+    var selectedAlbumId by remember { mutableStateOf<String?>(null) }
 
     val permissions = remember {
-        if (Build.VERSION.SDK_INT >= 34) arrayOf(
-            Manifest.permission.READ_MEDIA_IMAGES,
-            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
-        ) else if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+        if (Build.VERSION.SDK_INT >= 34) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        else if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
         else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants ->
-        hasAccess = grants.values.any { it } || ContextCompat.checkSelfPermission(
-            context,
-            if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES
-            else Manifest.permission.READ_EXTERNAL_STORAGE
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        hasAccess = grants.values.any { it } || ContextCompat.checkSelfPermission(context,
+            if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    LaunchedEffect(hasAccess) {
-        if (hasAccess) {
-            loading = true
-            photos = withContext(Dispatchers.IO) { loadPhotos(context) }
-            loading = false
+    suspend fun refreshPhotos() {
+        if (!hasAccess) {
+            permissionLauncher.launch(permissions)
+            return
         }
+        loading = true
+        photos = withContext(Dispatchers.IO) { loadPhotos(context) }
+        loading = false
     }
+    LaunchedEffect(hasAccess) { if (hasAccess) refreshPhotos() }
 
     val visiblePhotos = photos.filter { it.name.contains(search, ignoreCase = true) }
-    val albums = photos.groupBy { it.name.substringBeforeLast("/", it.name.substringAfterLast(".")) }
+    val albumEntries = photos.groupBy { it.albumId }.entries.sortedBy { it.value.firstOrNull()?.albumName?.lowercase().orEmpty() }
+    val selectedAlbum = albumEntries.firstOrNull { it.key == selectedAlbumId }
+    val albumPhotos = selectedAlbum?.value.orEmpty().filter { it.name.contains(search, ignoreCase = true) }
 
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            background = Color(0xFF0F1118),
-            surface = Color(0xFF191C26),
-            primary = Color(0xFFC5A6FF),
-            secondary = Color(0xFF9DD9CF),
-            onBackground = Color(0xFFF4F1FA),
-            onSurface = Color(0xFFF4F1FA)
-        )
-    ) {
+    MaterialTheme(colorScheme = darkColorScheme(
+        background = Color(0xFF0F1118), surface = Color(0xFF191C26), primary = Color(0xFFC5A6FF),
+        secondary = Color(0xFF9DD9CF), onBackground = Color(0xFFF4F1FA), onSurface = Color(0xFFF4F1FA)
+    )) {
         Scaffold(
             containerColor = Color(0xFF0F1118),
             bottomBar = {
@@ -113,14 +106,11 @@ private fun LumoraApp() {
                     listOf("Photos" to Icons.Rounded.GridView, "Albums" to Icons.Rounded.FolderOpen).forEach { (label, icon) ->
                         NavigationBarItem(
                             selected = selectedTab == label,
-                            onClick = { selectedTab = label },
-                            icon = { Icon(icon, contentDescription = label) },
-                            label = { Text(label) },
+                            onClick = { selectedTab = label; selectedAlbumId = null; search = "" },
+                            icon = { Icon(icon, contentDescription = label) }, label = { Text(label) },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Color(0xFF151821),
-                                selectedTextColor = Color(0xFFC5A6FF),
-                                indicatorColor = Color(0xFFC5A6FF),
-                                unselectedIconColor = Color(0xFF8C91A2),
+                                selectedIconColor = Color(0xFF151821), selectedTextColor = Color(0xFFC5A6FF),
+                                indicatorColor = Color(0xFFC5A6FF), unselectedIconColor = Color(0xFF8C91A2),
                                 unselectedTextColor = Color(0xFF8C91A2)
                             )
                         )
@@ -129,37 +119,37 @@ private fun LumoraApp() {
             }
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 22.dp, end = 18.dp, top = 20.dp, bottom = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 18.dp, top = 20.dp, bottom = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("LUMORA", color = Color(0xFFC5A6FF), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
-                        Text(if (selectedTab == "Photos") "Your moments." else "Collections.", color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.SemiBold)
-                        Text("${photos.size} memories and counting", color = Color(0xFF9297A8), fontSize = 13.sp)
+                        Text(when {
+                            selectedTab == "Albums" && selectedAlbum != null -> selectedAlbum.value.first().albumName
+                            selectedTab == "Albums" -> "Collections."
+                            else -> "Your moments."
+                        }, color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(if (selectedTab == "Albums" && selectedAlbum != null) "${albumPhotos.size} photos" else "${photos.size} memories and counting",
+                            color = Color(0xFF9297A8), fontSize = 13.sp)
                     }
                     Surface(shape = CircleShape, color = Color(0xFF242735), modifier = Modifier.size(46.dp)) {
-                        IconButton(onClick = { if (!hasAccess) permissionLauncher.launch(permissions) else search = "" }) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = "Lumora", tint = Color(0xFFC5A6FF))
+                        IconButton(onClick = { scope.launch { refreshPhotos() } }, enabled = !loading) {
+                            if (loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color(0xFFC5A6FF))
+                            else Icon(Icons.Rounded.Refresh, contentDescription = "Refresh gallery", tint = Color(0xFFC5A6FF))
                         }
                     }
                 }
 
                 if (hasAccess) {
                     OutlinedTextField(
-                        value = search,
-                        onValueChange = { search = it },
+                        value = search, onValueChange = { search = it },
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
                         placeholder = { Text("Search your photos", color = Color(0xFF777D90)) },
                         leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Color(0xFF9A9FB0)) },
                         trailingIcon = { if (search.isNotEmpty()) IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, null) } },
-                        singleLine = true,
-                        shape = RoundedCornerShape(18.dp),
+                        singleLine = true, shape = RoundedCornerShape(18.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Color(0xFFC5A6FF),
-                            unfocusedBorderColor = Color(0xFF303443),
-                            focusedContainerColor = Color(0xFF191C26),
-                            unfocusedContainerColor = Color(0xFF191C26)
+                            focusedBorderColor = Color(0xFFC5A6FF), unfocusedBorderColor = Color(0xFF303443),
+                            focusedContainerColor = Color(0xFF191C26), unfocusedContainerColor = Color(0xFF191C26)
                         )
                     )
                 }
@@ -183,35 +173,47 @@ private fun LumoraApp() {
                         Text(if (loading) "Loading…" else "Newest first", color = Color(0xFF8F95A7), fontSize = 12.sp)
                     }
                     if (visiblePhotos.isEmpty()) EmptyGallery(loading)
-                    else LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
-                        modifier = Modifier.fillMaxSize(),
+                    else LazyVerticalGrid(GridCells.Fixed(3), modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 3.dp, end = 3.dp, bottom = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
+                        horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         items(visiblePhotos, key = { it.id }) { photo ->
-                            AsyncImage(
-                                model = photo.uri,
-                                contentDescription = photo.name,
-                                modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp)).clickable { selectedPhoto = photo },
-                                contentScale = ContentScale.Crop
-                            )
+                            AsyncImage(photo.uri, photo.name, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp))
+                                .clickable { selectedPhoto = photo }, contentScale = ContentScale.Crop)
+                        }
+                    }
+                } else if (selectedAlbum != null) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { selectedAlbumId = null; search = "" }) {
+                            Icon(Icons.Rounded.ArrowBack, contentDescription = "Back to albums", tint = Color.White)
+                        }
+                        Text("Back to albums", color = Color(0xFF9A9FB0), fontSize = 14.sp)
+                    }
+                    if (albumPhotos.isEmpty()) EmptyGallery(loading)
+                    else LazyVerticalGrid(GridCells.Fixed(3), modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 3.dp, end = 3.dp, bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        items(albumPhotos, key = { it.id }) { photo ->
+                            AsyncImage(photo.uri, photo.name, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp))
+                                .clickable { selectedPhoto = photo }, contentScale = ContentScale.Crop)
                         }
                     }
                 } else {
-                    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
-                        Text("On this device", color = Color(0xFF9A9FB0), fontSize = 13.sp, modifier = Modifier.padding(vertical = 14.dp))
-                        albums.entries.take(30).forEach { (name, items) ->
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 7.dp).clip(RoundedCornerShape(18.dp))
-                                    .background(Color(0xFF191C26)).padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AsyncImage(items.first().uri, null, Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop)
-                                Column(Modifier.weight(1f).padding(start = 13.dp)) {
-                                    Text(name.ifBlank { "Camera roll" }, color = Color.White, fontWeight = FontWeight.Medium)
-                                    Text("${items.size} photos", color = Color(0xFF9297A8), fontSize = 12.sp)
+                    Text("Albums on this device", color = Color(0xFF9A9FB0), fontSize = 13.sp,
+                        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 8.dp))
+                    if (albumEntries.isEmpty()) EmptyGallery(loading)
+                    else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(albumEntries, key = { it.key }) { entry ->
+                            val albumItems = entry.value
+                            val albumName = albumItems.firstOrNull()?.albumName?.ifBlank { "Other" } ?: "Other"
+                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF191C26))
+                                .clickable { selectedAlbumId = entry.key; search = "" }.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                AsyncImage(albumItems.first().uri, "Preview of $albumName",
+                                    Modifier.size(76.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop)
+                                Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                                    Text(albumName, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 16.sp)
+                                    Text("${albumItems.size} photos", color = Color(0xFF9297A8), fontSize = 12.sp)
                                 }
                                 Icon(Icons.Rounded.ChevronRight, null, tint = Color(0xFF858B9D))
                             }
@@ -222,11 +224,8 @@ private fun LumoraApp() {
         }
     }
     selectedPhoto?.let { photo ->
-        PhotoViewer(
-            photos = photos,
-            initialPhotoId = photo.id,
-            onClose = { selectedPhoto = null }
-        )
+        PhotoViewer(photos = if (selectedTab == "Albums" && selectedAlbum != null) albumPhotos else visiblePhotos,
+            initialPhotoId = photo.id, onClose = { selectedPhoto = null })
     }
 }
 
@@ -244,27 +243,20 @@ private fun EmptyGallery(loading: Boolean) {
 
 private fun loadPhotos(context: android.content.Context): List<GalleryPhoto> {
     val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-    val projection = arrayOf(
-        MediaStore.Images.Media._ID,
-        MediaStore.Images.Media.DISPLAY_NAME,
-        MediaStore.Images.Media.DATE_ADDED
-    )
+    val projection = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME,
+        MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.BUCKET_ID, MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
     val result = mutableListOf<GalleryPhoto>()
-    context.contentResolver.query(
-        collection, projection, null, null,
-        "${MediaStore.Images.Media.DATE_ADDED} DESC"
-    )?.use { cursor ->
+    context.contentResolver.query(collection, projection, null, null, "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { cursor ->
         val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
         val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
         val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+        val bucketIdColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_ID)
+        val bucketNameColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
         while (cursor.moveToNext()) {
             val id = cursor.getLong(idColumn)
-            result += GalleryPhoto(
-                id = id,
-                uri = ContentUris.withAppendedId(collection, id),
-                name = cursor.getString(nameColumn) ?: "Photo",
-                date = cursor.getLong(dateColumn)
-            )
+            result += GalleryPhoto(id, ContentUris.withAppendedId(collection, id),
+                cursor.getString(nameColumn) ?: "Photo", cursor.getLong(dateColumn),
+                cursor.getString(bucketIdColumn) ?: "unknown", cursor.getString(bucketNameColumn) ?: "Other")
         }
     }
     return result
