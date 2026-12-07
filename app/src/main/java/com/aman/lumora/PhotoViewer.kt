@@ -80,7 +80,7 @@ fun PhotoViewer(
                             translationX = offset.x
                             translationY = offset.y
                         }
-                        .transformable(transformState)
+                        .transformable(transformState, enabled = scale > 1f)
                         .pointerInput(photo.id) {
                             detectTapGestures(onDoubleTap = {
                                 if (scale > 1f) {
