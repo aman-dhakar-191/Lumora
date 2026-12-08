@@ -194,9 +194,9 @@ private fun UnlockedPrivateSpace(
     var progress by remember { mutableStateOf<String?>(null) }
     var progressFraction by remember { mutableFloatStateOf(0f) }
     var notice by remember { mutableStateOf<String?>(null) }
-    var moveMode by remember { mutableStateOf(false) }
     var showImportChoice by remember { mutableStateOf(false) }
-    var pendingDelete by remember { mutableStateOf<PrivateSpaceStore.ImportResult?>(null) }
+    var decryptConfirm by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
+    var decryptTarget by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
     var renameTarget by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
     var deleteTarget by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
 
@@ -219,7 +219,6 @@ private fun UnlockedPrivateSpace(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         PrivateSpaceGuard.systemScreenOpen = false
         if (uri == null) return@rememberLauncherForActivityResult
-        val move = moveMode
         scope.launch {
             PrivateSpaceGuard.busy = true
             progress = "Reading folder…"
@@ -232,10 +231,22 @@ private fun UnlockedPrivateSpace(
                     }
                 }
                 reload()
-                if (move) pendingDelete = result
-                else notice = "Encrypted ${result.album.itemCount} items into ${result.album.name}. Originals were kept."
+                // Every encrypted copy is verified by now. Each original is checked once more
+                // right before it is deleted; anything that fails a check stays where it is.
+                val outcome = withContext(Dispatchers.IO) {
+                    store.deleteVerifiedOriginals(result) { done, total ->
+                        progress = "Removing originals ${done + 1} of $total"
+                        progressFraction = done / total.coerceAtLeast(1).toFloat()
+                    }
+                }
+                notice = when {
+                    outcome.kept > 0 -> "Encrypted ${result.album.itemCount} items into ${result.album.name}. " +
+                        "${outcome.kept} originals were kept because they changed or couldn't be checked again, so they still show in galleries."
+                    outcome.folderRemoved -> "${result.album.name} is encrypted. The originals and their folder are gone from every gallery."
+                    else -> "${result.album.name} is encrypted and the originals are gone. The empty folder couldn't be removed."
+                }
             } catch (error: Throwable) {
-                notice = error.message ?: "Import failed. Nothing was changed."
+                notice = error.message ?: "Encryption failed. Nothing was changed."
             } finally {
                 progress = null
                 PrivateSpaceGuard.busy = false
@@ -243,8 +254,35 @@ private fun UnlockedPrivateSpace(
         }
     }
 
-    fun startImport(move: Boolean) {
-        moveMode = move
+    val decryptPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        PrivateSpaceGuard.systemScreenOpen = false
+        val album = decryptTarget
+        decryptTarget = null
+        if (uri == null || album == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            PrivateSpaceGuard.busy = true
+            progress = "Decrypting…"
+            progressFraction = 0f
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    store.decryptAlbum(album.id, uri) { done, total ->
+                        progress = "Decrypting ${done + 1} of $total"
+                        progressFraction = done / total.coerceAtLeast(1).toFloat()
+                    }
+                }
+                reload()
+                notice = if (outcome.encryptedRemoved) "${album.name} is decrypted. Its ${outcome.restored} items are back in the folder you picked."
+                else "${outcome.failed} items couldn't be written and checked, so ${album.name} stays encrypted. Nothing was lost."
+            } catch (error: Throwable) {
+                notice = error.message ?: "Decrypting failed. The album is still encrypted."
+            } finally {
+                progress = null
+                PrivateSpaceGuard.busy = false
+            }
+        }
+    }
+
+    fun startImport() {
         showImportChoice = false
         PrivateSpaceGuard.systemScreenOpen = true
         picker.launch(null)
@@ -306,7 +344,7 @@ private fun UnlockedPrivateSpace(
             item { SectionLabel("Encrypted albums") }
             if (albums.isEmpty()) {
                 item {
-                    Text("Add a folder to encrypt it here. Lumora can keep the originals or remove them once every file is checked.",
+                    Text("Add a folder to encrypt it. Once every file is checked, the originals are removed so they don't show in any gallery.",
                         color = LumoraColors.TextSecondary, fontSize = 13.sp)
                 }
             }
@@ -325,7 +363,9 @@ private fun UnlockedPrivateSpace(
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
                             onClick = { menu = false; renameTarget = album })
-                        DropdownMenuItem(text = { Text("Delete album", color = LumoraColors.Danger) },
+                        DropdownMenuItem(text = { Text("Decrypt") }, leadingIcon = { Icon(Icons.Rounded.LockOpen, null) },
+                            enabled = progress == null, onClick = { menu = false; decryptConfirm = album })
+                        DropdownMenuItem(text = { Text("Delete for good", color = LumoraColors.Danger) },
                             leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = LumoraColors.Danger) },
                             onClick = { menu = false; deleteTarget = album })
                     }
@@ -360,53 +400,36 @@ private fun UnlockedPrivateSpace(
     if (showImportChoice) {
         AlertDialog(
             onDismissRequest = { showImportChoice = false },
-            title = { Text("Add a folder") },
+            icon = { Icon(Icons.Rounded.EnhancedEncryption, null, tint = LumoraColors.Accent) },
+            title = { Text("Encrypt a folder") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ImportOption(Icons.Rounded.ContentCopy, "Copy & encrypt", "Originals stay where they are.") { startImport(false) }
-                    ImportOption(Icons.Rounded.DriveFileMove, "Move & encrypt",
-                        "Every file is encrypted and checked first. Then you choose whether to delete the originals.") { startImport(true) }
-                }
+                Text("Lumora encrypts every photo and video in the folder and checks each encrypted copy. " +
+                    "Then it deletes the originals and the empty folder, so they don't show in Lumora or any other gallery. " +
+                    "Anything that can't be checked is left where it is. You can decrypt the album later.")
             },
-            confirmButton = {},
+            confirmButton = { TextButton(onClick = { startImport() }) { Text("Choose folder") } },
             dismissButton = { TextButton(onClick = { showImportChoice = false }) { Text("Cancel") } }
         )
     }
 
-    pendingDelete?.let { result ->
+    decryptConfirm?.let { album ->
         AlertDialog(
-            onDismissRequest = {},
-            icon = { Icon(Icons.Rounded.VerifiedUser, null, tint = LumoraColors.Teal) },
-            title = { Text("All ${result.verifiedSources.size} items verified") },
+            onDismissRequest = { decryptConfirm = null },
+            icon = { Icon(Icons.Rounded.LockOpen, null, tint = LumoraColors.Accent) },
+            title = { Text("Decrypt \"${album.name}\"?") },
             text = {
-                Text("Every file in \"${result.sourceFolderName}\" was encrypted and checked against the original. " +
-                    "Delete the ${result.verifiedSources.size} originals from the folder? This can't be undone.")
+                Text("Pick a folder (or make a new one) for the ${album.itemCount} items. Each file is checked after it's written. " +
+                    "The encrypted album is removed only when every file checks out, and the photos then show in your galleries again.")
             },
             confirmButton = {
                 TextButton(onClick = {
-                    pendingDelete = null
-                    scope.launch {
-                        PrivateSpaceGuard.busy = true
-                        progress = "Deleting originals…"
-                        val outcome = withContext(Dispatchers.IO) {
-                            store.deleteVerifiedOriginals(result) { done, total ->
-                                progress = "Checking and deleting ${done + 1} of $total"
-                                progressFraction = done / total.coerceAtLeast(1).toFloat()
-                            }
-                        }
-                        progress = null
-                        PrivateSpaceGuard.busy = false
-                        notice = if (outcome.kept == 0) "Moved ${outcome.deleted} items into ${result.album.name}."
-                        else "Moved ${outcome.deleted} items. ${outcome.kept} originals were kept because they changed or couldn't be checked again."
-                    }
-                }) { Text("Delete originals", color = LumoraColors.Danger) }
+                    decryptConfirm = null
+                    decryptTarget = album
+                    PrivateSpaceGuard.systemScreenOpen = true
+                    decryptPicker.launch(null)
+                }) { Text("Choose folder") }
             },
-            dismissButton = {
-                TextButton(onClick = {
-                    pendingDelete = null
-                    notice = "Encrypted ${result.album.itemCount} items into ${result.album.name}. Originals were kept."
-                }) { Text("Keep originals") }
-            }
+            dismissButton = { TextButton(onClick = { decryptConfirm = null }) { Text("Cancel") } }
         )
     }
 
@@ -420,15 +443,19 @@ private fun UnlockedPrivateSpace(
     deleteTarget?.let { album ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("Delete \"${album.name}\"?") },
-            text = { Text("The ${album.itemCount} encrypted items in this album will be erased from Lumora. This can't be undone.") },
+            icon = { Icon(Icons.Rounded.Warning, null, tint = LumoraColors.Danger) },
+            title = { Text("Delete \"${album.name}\" for good?") },
+            text = {
+                Text("These ${album.itemCount} items exist only here, encrypted. Deleting erases them permanently and they can't be recovered. " +
+                    "To keep them, choose Decrypt instead.")
+            },
             confirmButton = {
                 TextButton(onClick = {
                     deleteTarget = null
                     scope.launch { withContext(Dispatchers.IO) { store.deleteAlbum(album.id) }; reload() }
-                }) { Text("Delete", color = LumoraColors.Danger) }
+                }) { Text("Delete for good", color = LumoraColors.Danger) }
             },
-            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { deleteTarget = null; decryptConfirm = album }) { Text("Decrypt instead") } }
         )
     }
 }

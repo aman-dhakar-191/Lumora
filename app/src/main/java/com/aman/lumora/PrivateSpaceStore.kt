@@ -4,12 +4,14 @@ import android.content.Context
 import android.media.MediaDataSource
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.CipherInputStream
@@ -44,9 +46,11 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
         val itemId: String, val sha256: String
     )
 
-    data class ImportResult(val album: Album, val verifiedSources: List<VerifiedSource>, val sourceFolderName: String)
+    data class ImportResult(val album: Album, val verifiedSources: List<VerifiedSource>, val sourceFolderName: String, val sourceTreeUri: Uri)
 
-    data class DeleteResult(val deleted: Int, val kept: Int)
+    data class DeleteResult(val deleted: Int, val kept: Int, val folderRemoved: Boolean = false)
+
+    data class DecryptResult(val restored: Int, val failed: Int, val encryptedRemoved: Boolean)
 
     private val root = File(context.filesDir, "private_space").apply { mkdirs() }
     private val indexFile = File(root, "index.lmr")
@@ -165,7 +169,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
             val saved = items(albumId)
             check(saved.size == verified.size) { "The private album didn't save correctly, so nothing was imported" }
             val album = Album(albumId, albumName, saved.size, saved.count { it.isVideo }, importedAt)
-            return ImportResult(album, verified, albumName)
+            return ImportResult(album, verified, albumName, treeUri)
         } catch (error: Throwable) {
             albumDir.deleteRecursively()
             throw error
@@ -196,7 +200,91 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
             }
             if (ok) deleted++ else kept++
         }
-        return DeleteResult(deleted, kept)
+        // With every original gone, remove the folder too, so other gallery apps don't keep
+        // showing an empty album. Only a folder with no files left at all is removed.
+        val folderRemoved = kept == 0 && runCatching {
+            val folder = DocumentFile.fromTreeUri(context, result.sourceTreeUri)
+            folder != null && folder.isDirectory && !folder.hasAnyFile() && folder.delete()
+        }.getOrDefault(false)
+        return DeleteResult(deleted, kept, folderRemoved)
+    }
+
+    private fun DocumentFile.hasAnyFile(): Boolean = listFiles().any { !it.isDirectory || it.hasAnyFile() }
+
+    // ---- Decrypt ---------------------------------------------------------------------------------
+
+    /**
+     * Writes every item of a private album back into the picked folder (keeping its sub-folders),
+     * reads each written file back and checks it against the encrypted copy. Only when every item
+     * verifies is the encrypted album removed; otherwise it stays as it was.
+     */
+    fun decryptAlbum(albumId: String, treeUri: Uri, onProgress: (Int, Int) -> Unit = { _, _ -> }): DecryptResult {
+        val target = DocumentFile.fromTreeUri(context, treeUri) ?: error("The selected folder is no longer available")
+        require(target.isDirectory && target.canWrite()) { "Lumora can't write to that folder. Pick another one." }
+        val list = items(albumId)
+        require(list.isNotEmpty()) { "This album has nothing to decrypt" }
+        var restored = 0
+        var failed = 0
+        list.forEachIndexed { i, item ->
+            onProgress(i, list.size)
+            if (runCatching { restore(item, target) }.getOrDefault(false)) restored++ else failed++
+        }
+        val removed = failed == 0
+        if (removed) deleteAlbum(albumId)
+        return DecryptResult(restored, failed, removed)
+    }
+
+    private fun restore(item: Item, target: DocumentFile): Boolean {
+        var dir = target
+        for (part in item.relativePath.split('/').filter { it.isNotBlank() }) {
+            dir = dir.findFile(part)?.takeIf { it.isDirectory } ?: dir.createDirectory(part) ?: return false
+        }
+        val extension = item.name.substringAfterLast('.', "").lowercase()
+        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+            ?: if (item.isVideo) "video/*" else "image/*"
+        val doc = dir.createFile(mime, item.name) ?: return false
+        val resolver = context.contentResolver
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            var length = 0L
+            resolver.openOutputStream(doc.uri, "w")?.use { out ->
+                if (SecureMediaFormat.isCurrentFormat(item.file)) {
+                    SecureMediaFormat.Reader(item.file, wrapper).use { reader ->
+                        for (s in 0 until reader.segmentCount) {
+                            val chunk = reader.segment(s)
+                            out.write(chunk); digest.update(chunk); length += chunk.size
+                        }
+                    }
+                } else {
+                    legacyStream(item.file).use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n); digest.update(buffer, 0, n); length += n
+                        }
+                    }
+                }
+            } ?: return false.also { doc.delete() }
+            val expected = item.sha256 ?: digest.digest().toHex()
+            // Read the written file back: it has to match the encrypted copy byte for byte.
+            val check = MessageDigest.getInstance("SHA-256")
+            var readBack = 0L
+            resolver.openInputStream(doc.uri)?.use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    check.update(buffer, 0, n); readBack += n
+                }
+            } ?: return false.also { doc.delete() }
+            val ok = readBack == length && check.digest().toHex() == expected
+            if (!ok) doc.delete()
+            return ok
+        } catch (error: Exception) {
+            doc.delete()
+            throw error
+        }
     }
 
     // ---- Reading -------------------------------------------------------------------------------
