@@ -343,6 +343,18 @@ private fun LumoraApp() {
                         if (Build.VERSION.SDK_INT < 29 || album.folderPath.isBlank()) toast("This album's folder can't be made Lumora-only on this phone.")
                         else lumoraOnlyCandidate = album
                     },
+                    onShowEverywhere = { album ->
+                        val folder = lib.lumoraOnly.firstOrNull { it.key == album.key }
+                        if (folder == null) toast("Lumora couldn't find that folder's setting.")
+                        else scope.launch {
+                            val ok = withContext(Dispatchers.IO) { LumoraOnlyFolders.disable(context, folder) }
+                            if (ok) {
+                                updateLibrary { it.copy(lumoraOnly = it.lumoraOnly - folder) }
+                                toast("${folder.name} shows in every gallery again.")
+                                refresh()
+                            } else toast("Lumora couldn't reach that folder. Check it still exists.")
+                        }
+                    },
                     onSecretGesture = { privateOpen = true }
                 )
             }
@@ -622,6 +634,7 @@ private fun AlbumsScreen(
     onDelete: (AlbumSummary) -> Unit,
     onHide: (AlbumSummary) -> Unit,
     onLumoraOnly: (AlbumSummary) -> Unit,
+    onShowEverywhere: (AlbumSummary) -> Unit,
     onSecretGesture: () -> Unit
 ) {
     val listState = rememberLazyListState()
@@ -646,14 +659,14 @@ private fun AlbumsScreen(
                 }
             }
             items(lumoraAlbums, key = { it.key }) { album ->
-                AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onHide, onLumoraOnly)
+                AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onHide, onLumoraOnly, onShowEverywhere)
             }
             item {
                 SectionLabel("On this device", Modifier.padding(top = 8.dp)) { SortButton(albumSort, onSort) }
             }
             if (deviceAlbums.isEmpty()) item { EmptyState(loading, "No albums found", Modifier.height(220.dp)) }
             items(deviceAlbums, key = { it.key }) { album ->
-                AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onHide, onLumoraOnly)
+                AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onHide, onLumoraOnly, onShowEverywhere)
             }
         }
         if (pull > 0f) {
@@ -725,7 +738,8 @@ private fun AlbumRow(
     onRename: (AlbumSummary) -> Unit,
     onDelete: (AlbumSummary) -> Unit,
     onHide: (AlbumSummary) -> Unit,
-    onLumoraOnly: (AlbumSummary) -> Unit
+    onLumoraOnly: (AlbumSummary) -> Unit,
+    onShowEverywhere: (AlbumSummary) -> Unit
 ) {
     var menu by remember(album.key) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(LumoraColors.Surface)
@@ -762,6 +776,10 @@ private fun AlbumRow(
                 if (album.kind == AlbumSummary.Kind.Device) {
                     DropdownMenuItem(text = { Text("Show only in Lumora") }, leadingIcon = { Icon(Icons.Rounded.PhonelinkLock, null) },
                         onClick = { menu = false; onLumoraOnly(album) })
+                }
+                if (album.kind == AlbumSummary.Kind.LumoraOnly) {
+                    DropdownMenuItem(text = { Text("Show in all galleries") }, leadingIcon = { Icon(Icons.Rounded.Visibility, null) },
+                        onClick = { menu = false; onShowEverywhere(album) })
                 }
                 DropdownMenuItem(text = { Text("Hide album") }, leadingIcon = { Icon(Icons.Rounded.VisibilityOff, null) },
                     onClick = { menu = false; onHide(album) })
