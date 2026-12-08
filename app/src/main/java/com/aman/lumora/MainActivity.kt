@@ -69,6 +69,9 @@ private fun LumoraApp() {
     var loading by remember { mutableStateOf(false) }
     var selectedPhoto by remember { mutableStateOf<GalleryPhoto?>(null) }
     var selectedAlbumId by remember { mutableStateOf<String?>(null) }
+    val settings = remember { context.getSharedPreferences("lumora_settings", android.content.Context.MODE_PRIVATE) }
+    var homeAlbumMode by remember { mutableStateOf(settings.getString("home_album_mode", "all") ?: "all") }
+    var homeAlbumId by remember { mutableStateOf(settings.getString("home_album_id", "") ?: "") }
     val preferences = remember { context.getSharedPreferences("lumora_album_preferences", android.content.Context.MODE_PRIVATE) }
     val pinnedAlbumIds = remember {
         mutableStateListOf<String>().apply {
@@ -100,7 +103,12 @@ private fun LumoraApp() {
     }
     LaunchedEffect(hasAccess) { if (hasAccess) refreshPhotos() }
 
-    val visiblePhotos = photos.filter { it.name.contains(search, ignoreCase = true) }
+    val homePhotos = when (homeAlbumMode) {
+        "camera" -> photos.filter { it.albumName.equals("Camera", ignoreCase = true) }
+        "album" -> photos.filter { it.albumId == homeAlbumId }
+        else -> photos
+    }
+    val visiblePhotos = homePhotos.filter { it.name.contains(search, ignoreCase = true) }
     val albumEntries = photos.groupBy { it.albumId }.entries.sortedWith(
         compareByDescending<Map.Entry<String, List<GalleryPhoto>>> { it.key in pinnedAlbumIds }
             .thenBy {
@@ -145,18 +153,27 @@ private fun LumoraApp() {
                     Column(Modifier.weight(1f)) {
                         Text("LUMORA", color = Color(0xFFC5A6FF), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
                         Text(when {
+                            selectedTab == "Settings" -> "Settings."
                             selectedTab == "Albums" && selectedAlbum != null -> selectedAlbum.value.first().albumName
                             selectedTab == "Private" -> "Private Space."
                             selectedTab == "Albums" -> "Collections."
                             else -> "Your moments."
                         }, color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        Text(if (selectedTab == "Albums" && selectedAlbum != null) "${albumPhotos.size} photos" else "${photos.size} memories and counting",
-                            color = Color(0xFF9297A8), fontSize = 13.sp)
+                        Text(when {
+                            selectedTab == "Settings" -> "Make Lumora yours"
+                            selectedTab == "Albums" && selectedAlbum != null -> "${albumPhotos.size} photos"
+                            else -> "${photos.size} memories and counting"
+                        }, color = Color(0xFF9297A8), fontSize = 13.sp)
                     }
-                    Surface(shape = CircleShape, color = Color(0xFF242735), modifier = Modifier.size(46.dp)) {
-                        IconButton(onClick = { scope.launch { refreshPhotos() } }, enabled = !loading) {
-                            if (loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color(0xFFC5A6FF))
-                            else Icon(Icons.Rounded.Refresh, contentDescription = "Refresh gallery", tint = Color(0xFFC5A6FF))
+                    if (selectedTab != "Settings") {
+                        Surface(shape = CircleShape, color = Color(0xFF242735), modifier = Modifier.size(46.dp)) {
+                            IconButton(onClick = { selectedTab = "Settings"; selectedAlbumId = null; search = "" }) {
+                                Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = Color(0xFFC5A6FF))
+                            }
+                        }
+                    } else {
+                        IconButton(onClick = { selectedTab = "Photos" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close settings", tint = Color.White)
                         }
                     }
                 }
@@ -190,6 +207,20 @@ private fun LumoraApp() {
                     }
                 } else if (selectedTab == "Private") {
                     PrivateSpaceScreen()
+                } else if (selectedTab == "Settings") {
+                    SettingsScreen(
+                        photos = photos,
+                        homeAlbumMode = homeAlbumMode,
+                        homeAlbumId = homeAlbumId,
+                        onModeChange = { mode ->
+                            homeAlbumMode = mode
+                            settings.edit().putString("home_album_mode", mode).apply()
+                        },
+                        onAlbumChange = { albumId ->
+                            homeAlbumId = albumId
+                            settings.edit().putString("home_album_id", albumId).apply()
+                        }
+                    )
                 } else if (selectedTab == "Photos") {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("All photos", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
@@ -302,6 +333,72 @@ private fun LumoraApp() {
     selectedPhoto?.let { photo ->
         PhotoViewer(photos = if (selectedTab == "Albums" && selectedAlbum != null) albumPhotos else visiblePhotos,
             initialPhotoId = photo.id, onClose = { selectedPhoto = null })
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    photos: List<GalleryPhoto>,
+    homeAlbumMode: String,
+    homeAlbumId: String,
+    onModeChange: (String) -> Unit,
+    onAlbumChange: (String) -> Unit
+) {
+    val albums = photos.groupBy { it.albumId }.entries
+        .sortedBy { it.value.firstOrNull()?.albumName?.lowercase().orEmpty() }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("HOME SCREEN", color = Color(0xFFC5A6FF), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+            Spacer(Modifier.height(6.dp))
+            Text("Show photos from", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Text("Choose what appears in the Photos tab", color = Color(0xFF9297A8), fontSize = 13.sp)
+        }
+        item { SettingsChoice("All photos", "Show every photo on this device", homeAlbumMode == "all") { onModeChange("all") } }
+        item { SettingsChoice("Camera only", "Show photos from the Camera album", homeAlbumMode == "camera") { onModeChange("camera") } }
+        item { SettingsChoice("A specific album", "Choose one album to show on the Photos tab", homeAlbumMode == "album") { onModeChange("album") } }
+        if (homeAlbumMode == "album") {
+            if (albums.isEmpty()) {
+                item { Text("No albums available yet", color = Color(0xFF9297A8), modifier = Modifier.padding(vertical = 12.dp)) }
+            } else {
+                items(albums, key = { it.key }) { entry ->
+                    val albumName = entry.value.firstOrNull()?.albumName?.ifBlank { "Other" } ?: "Other"
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF191C26)).clickable { onAlbumChange(entry.key) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(albumName, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text("${entry.value.size} photos", color = Color(0xFF9297A8), fontSize = 12.sp)
+                        }
+                        RadioButton(selected = homeAlbumId == entry.key, onClick = { onAlbumChange(entry.key) },
+                            colors = RadioButtonDefaults.colors(selectedColor = Color(0xFFC5A6FF)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsChoice(title: String, subtitle: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF191C26)).clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = Color(0xFF9297A8), fontSize = 12.sp)
+        }
+        RadioButton(selected = selected, onClick = onClick,
+            colors = RadioButtonDefaults.colors(selectedColor = Color(0xFFC5A6FF)))
     }
 }
 
