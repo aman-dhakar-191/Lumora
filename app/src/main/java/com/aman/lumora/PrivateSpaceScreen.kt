@@ -1,20 +1,36 @@
 package com.aman.lumora
 
-import androidx.fragment.app.FragmentActivity
+import android.content.Intent
+import android.graphics.SurfaceTexture
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.util.LruCache
+import android.view.Surface
+import android.view.TextureView
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -22,225 +38,694 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.graphics.drawable.toBitmap
+import androidx.fragment.app.FragmentActivity
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import java.io.File
 
-private val privateAccent = Color(0xFFC5A6FF)
-private val privatePanel = Color(0xFF191C26)
+/**
+ * Tells the gallery not to close Private Space when Lumora stops only because Private Space
+ * itself opened a system screen (the screen-lock prompt or the folder picker).
+ */
+object PrivateSpaceGuard {
+    @Volatile var systemScreenOpen = false
+    @Volatile var busy = false
+}
+
+/** Decrypted thumbnails live in memory only and are dropped whenever Private Space closes. */
+private object PrivateThumbnails {
+    val cache = object : LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
+    val gate = Semaphore(3)
+}
 
 @Composable
-fun PrivateSpaceScreen() {
+fun PrivateSpaceScreen(
+    hiddenAlbums: List<AlbumSummary>,
+    onUnhide: (String) -> Unit,
+    onClose: () -> Unit
+) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
     val scope = rememberCoroutineScope()
     val store = remember { PrivateSpaceStore(context) }
-    val security = remember { PrivateSpaceSecurity(context) }
     var unlocked by remember { mutableStateOf(false) }
-    var pin by remember { mutableStateOf("") }
-    var confirmPin by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    var albums by remember { mutableStateOf(store.albums()) }
-    var selectedAlbum by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
-    var selectedIndex by remember { mutableIntStateOf(-1) }
-    var files by remember { mutableStateOf<Map<String, File>>(emptyMap()) }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
+    var lockError by remember { mutableStateOf<String?>(null) }
+    var availability by remember { mutableStateOf(PrivateSpaceLock.availability(context)) }
 
-    val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
-    val canAuthenticate = remember { BiometricManager.from(context).canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS }
-
-    fun lock() {
-        unlocked = false
-        selectedAlbum = null
-        selectedIndex = -1
-        files.values.forEach { it.delete() }
-        files = emptyMap()
-        store.clearViewingCache()
-    }
-
-    fun authenticateBiometric() {
-        val host = activity ?: return
-        val prompt = BiometricPrompt(host, ContextCompat.getMainExecutor(context),
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    unlocked = true
-                    error = null
-                }
-                override fun onAuthenticationError(code: Int, message: CharSequence) { error = message.toString() }
-            })
-        prompt.authenticate(BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Unlock Private Space")
-            .setSubtitle("Authenticate to access encrypted albums")
-            .setAllowedAuthenticators(authenticators)
-            .build())
-    }
-
-    SideEffect {
-        if (unlocked) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        else activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-    }
     DisposableEffect(activity) {
-        onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
-    }
-
-    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) scope.launch {
-            busy = true
-            try {
-                context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                val imported = withContext(Dispatchers.IO) { store.importAlbum(uri) }
-                albums = store.albums()
-                message = "Imported ${imported.name} · ${imported.photoCount} encrypted items"
-            } catch (e: Exception) { message = e.message ?: "Import failed" }
-            finally { busy = false }
+        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            PrivateThumbnails.cache.evictAll()
+            PrivateSpaceGuard.systemScreenOpen = false
+            PrivateSpaceGuard.busy = false
         }
     }
 
-    val photos = remember(selectedAlbum, albums) { selectedAlbum?.let { store.photos(it.id) }.orEmpty() }
-    LaunchedEffect(unlocked, selectedAlbum?.id) {
-        if (unlocked && selectedAlbum != null) {
-            files = withContext(Dispatchers.IO) {
-                photos.associate { it.id to store.openForViewing(it) }
+    fun unlock() {
+        val host = activity ?: return
+        availability = PrivateSpaceLock.availability(context)
+        if (availability != PrivateSpaceLock.Availability.Ready) return
+        PrivateSpaceGuard.systemScreenOpen = true
+        PrivateSpaceLock.authenticate(host,
+            onSuccess = { PrivateSpaceGuard.systemScreenOpen = false; lockError = null; unlocked = true },
+            onError = { message -> PrivateSpaceGuard.systemScreenOpen = false; lockError = message })
+    }
+
+    LaunchedEffect(Unit) { unlock() }
+    BackHandler(onBack = onClose)
+
+    Box(Modifier.fillMaxSize().background(LumoraColors.Background).statusBarsPadding().navigationBarsPadding()) {
+        if (!unlocked) LockedView(availability, lockError, onUnlock = ::unlock, onClose = onClose,
+            onOpenSettings = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) })
+        else UnlockedPrivateSpace(store, hiddenAlbums, onUnhide, onLock = { unlocked = false; PrivateThumbnails.cache.evictAll() }, onClose = onClose)
+    }
+}
+
+@Composable
+private fun LockedView(
+    availability: PrivateSpaceLock.Availability,
+    error: String?,
+    onUnlock: () -> Unit,
+    onClose: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(8.dp)) {
+            IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, "Close", tint = LumoraColors.TextPrimary) }
+        }
+        Column(Modifier.fillMaxSize().padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center) {
+            Surface(shape = CircleShape, color = LumoraColors.SurfaceHigh, modifier = Modifier.size(88.dp)) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Lock, null, tint = LumoraColors.Accent, modifier = Modifier.size(40.dp))
+                }
             }
-        } else {
-            files.values.forEach { it.delete() }
-            files = emptyMap()
-        }
-    }
-
-    if (!unlocked) {
-        Column(Modifier.fillMaxSize().padding(26.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Icon(Icons.Rounded.Lock, null, tint = privateAccent, modifier = Modifier.size(54.dp))
-            Spacer(Modifier.height(16.dp))
-            Text(if (security.hasPin) "Unlock Private Space" else "Create Private Space PIN", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-            Text("Your albums are encrypted and protected", color = Color(0xFF9297A8), fontSize = 13.sp)
-            Spacer(Modifier.height(22.dp))
-            OutlinedTextField(pin, { if (it.length <= 12 && it.all(Char::isDigit)) pin = it },
-                label = { Text(if (security.hasPin) "PIN" else "New PIN") },
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true)
-            if (!security.hasPin) {
+            Spacer(Modifier.height(20.dp))
+            Text("Private Space", color = LumoraColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            val body = when (availability) {
+                PrivateSpaceLock.Availability.Ready -> "Unlock with your fingerprint, face or screen lock."
+                PrivateSpaceLock.Availability.NoScreenLock -> "Set a screen lock on this phone to use Private Space. Your encrypted albums stay safe until then."
+                PrivateSpaceLock.Availability.Unavailable -> "This phone's screen lock isn't available right now. Try again in a moment."
+            }
+            Text(body, color = LumoraColors.TextSecondary, fontSize = 14.sp, textAlign = TextAlign.Center)
+            error?.let {
                 Spacer(Modifier.height(10.dp))
-                OutlinedTextField(confirmPin, { if (it.length <= 12 && it.all(Char::isDigit)) confirmPin = it },
-                    label = { Text("Confirm PIN") }, visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true)
+                Text(it, color = LumoraColors.Danger, fontSize = 13.sp, textAlign = TextAlign.Center)
             }
-            if (error != null) { Spacer(Modifier.height(8.dp)); Text(error!!, color = Color(0xFFFF8A8A), fontSize = 12.sp) }
-            Spacer(Modifier.height(16.dp))
-            Button(onClick = {
-                if (!security.hasPin) {
-                    if (pin.length !in 4..12) error = "PIN must contain 4–12 digits"
-                    else if (pin != confirmPin) error = "PINs do not match"
-                    else if (security.setPin(pin)) { unlocked = true; pin = ""; confirmPin = ""; error = null }
-                } else if (security.verifyPin(pin)) { unlocked = true; pin = ""; error = null }
-                else { pin = ""; error = "Incorrect PIN" }
-            }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = privateAccent, contentColor = Color(0xFF171421))) {
-                Text(if (security.hasPin) "Unlock with PIN" else "Set PIN and unlock")
-            }
-            if (security.hasPin && canAuthenticate) {
-                TextButton(onClick = ::authenticateBiometric) {
-                    Icon(Icons.Rounded.Fingerprint, null); Spacer(Modifier.width(8.dp)); Text("Use biometrics / device lock")
+            Spacer(Modifier.height(28.dp))
+            if (availability == PrivateSpaceLock.Availability.NoScreenLock) {
+                Button(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Set a screen lock") }
+            } else {
+                Button(onClick = onUnlock, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                    Icon(Icons.Rounded.Fingerprint, null); Spacer(Modifier.width(10.dp)); Text("Unlock")
                 }
             }
         }
-        return
     }
+}
 
-    if (selectedIndex >= 0 && selectedIndex < photos.size) {
-        val photo = photos[selectedIndex]
-        Column(Modifier.fillMaxSize().background(Color.Black)) {
-            Row(Modifier.fillMaxWidth().statusBarsPadding(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { selectedIndex = -1 }) { Icon(Icons.Rounded.ArrowBack, "Back", tint = Color.White) }
-                Column(Modifier.weight(1f)) {
-                    Text(photo.name, color = Color.White, maxLines = 1)
-                    Text("${selectedIndex + 1} of ${photos.size}", color = Color.LightGray, fontSize = 12.sp)
-                }
-                IconButton(onClick = ::lock) { Icon(Icons.Rounded.Lock, "Lock", tint = Color.White) }
+private sealed interface PrivateView {
+    data object Home : PrivateView
+    data class Encrypted(val album: PrivateSpaceStore.Album) : PrivateView
+    data class Hidden(val key: String) : PrivateView
+}
+
+@Composable
+private fun UnlockedPrivateSpace(
+    store: PrivateSpaceStore,
+    hiddenAlbums: List<AlbumSummary>,
+    onUnhide: (String) -> Unit,
+    onLock: () -> Unit,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var albums by remember { mutableStateOf<List<PrivateSpaceStore.Album>>(emptyList()) }
+    var view by remember { mutableStateOf<PrivateView>(PrivateView.Home) }
+    var progress by remember { mutableStateOf<String?>(null) }
+    var progressFraction by remember { mutableFloatStateOf(0f) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var moveMode by remember { mutableStateOf(false) }
+    var showImportChoice by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<PrivateSpaceStore.ImportResult?>(null) }
+    var renameTarget by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
+    var deleteTarget by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
+
+    suspend fun reload() { albums = withContext(Dispatchers.IO) { runCatching { store.albums() }.getOrDefault(emptyList()) } }
+
+    LaunchedEffect(Unit) {
+        reload()
+        val needsUpgrade = withContext(Dispatchers.IO) { runCatching { store.hasLegacyItems() }.getOrDefault(false) }
+        if (needsUpgrade) {
+            progress = "Upgrading encryption…"
+            val count = withContext(Dispatchers.IO) {
+                store.upgradeLegacyItems { done, total -> progressFraction = done / total.coerceAtLeast(1).toFloat() }
             }
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                files[photo.id]?.let { AsyncImage(it, photo.name, Modifier.fillMaxSize()) }
-                    ?: CircularProgressIndicator(color = privateAccent)
-            }
-            Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = { selectedIndex-- }, enabled = selectedIndex > 0) { Text("Previous") }
-                TextButton(onClick = { selectedIndex++ }, enabled = selectedIndex < photos.lastIndex) { Text("Next") }
-            }
+            progress = null
+            if (count > 0) notice = "Upgraded $count items to the new encryption."
+            reload()
         }
-        return
     }
 
-    if (selectedAlbum != null) {
-        Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { selectedAlbum = null }) { Icon(Icons.Rounded.ArrowBack, "Back", tint = Color.White) }
-                Column(Modifier.weight(1f)) {
-                    Text(selectedAlbum!!.name, color = Color.White, fontWeight = FontWeight.SemiBold)
-                    Text("${photos.size} encrypted items", color = Color(0xFF9297A8), fontSize = 12.sp)
-                }
-                IconButton(onClick = ::lock) { Icon(Icons.Rounded.Lock, "Lock", tint = privateAccent) }
-            }
-            LazyVerticalGrid(GridCells.Fixed(3), contentPadding = PaddingValues(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                photos.groupBy { it.relativePath }.toSortedMap().forEach { (folder, group) ->
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Text(if (folder.isBlank()) selectedAlbum!!.name else folder, color = privateAccent,
-                            fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.fillMaxWidth().padding(6.dp))
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        PrivateSpaceGuard.systemScreenOpen = false
+        if (uri == null) return@rememberLauncherForActivityResult
+        val move = moveMode
+        scope.launch {
+            PrivateSpaceGuard.busy = true
+            progress = "Reading folder…"
+            progressFraction = 0f
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    store.importFolder(uri) { done, total, phase ->
+                        progress = "$phase ${minOf(done + 1, total)} of $total"
+                        progressFraction = done / total.coerceAtLeast(1).toFloat()
                     }
-                    items(group, key = { it.id }) { photo ->
-                        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp))
-                            .background(privatePanel).clickable { selectedIndex = photos.indexOfFirst { it.id == photo.id } }) {
-                            files[photo.id]?.let { AsyncImage(it, photo.name, Modifier.fillMaxSize()) }
-                                ?: CircularProgressIndicator(Modifier.align(Alignment.Center).size(18.dp), strokeWidth = 2.dp, color = privateAccent)
+                }
+                reload()
+                if (move) pendingDelete = result
+                else notice = "Encrypted ${result.album.itemCount} items into ${result.album.name}. Originals were kept."
+            } catch (error: Throwable) {
+                notice = error.message ?: "Import failed. Nothing was changed."
+            } finally {
+                progress = null
+                PrivateSpaceGuard.busy = false
+            }
+        }
+    }
+
+    fun startImport(move: Boolean) {
+        moveMode = move
+        showImportChoice = false
+        PrivateSpaceGuard.systemScreenOpen = true
+        picker.launch(null)
+    }
+
+    when (val current = view) {
+        is PrivateView.Encrypted -> {
+            EncryptedAlbumView(store, current.album, onBack = { view = PrivateView.Home }, onLock = onLock)
+            return
+        }
+        is PrivateView.Hidden -> {
+            val album = hiddenAlbums.firstOrNull { it.key == current.key }
+            if (album != null) {
+                HiddenAlbumView(album, onBack = { view = PrivateView.Home }, onUnhide = { onUnhide(album.key); view = PrivateView.Home })
+                return
+            }
+            view = PrivateView.Home
+        }
+        PrivateView.Home -> Unit
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, "Close Private Space", tint = LumoraColors.TextPrimary) }
+            Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                Text("Private Space", color = LumoraColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Text("Encrypted on this phone · locks when you leave", color = LumoraColors.TextSecondary, fontSize = 12.sp)
+            }
+            IconButton(onClick = onLock) { Icon(Icons.Rounded.Lock, "Lock now", tint = LumoraColors.Accent) }
+        }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                Button(onClick = { showImportChoice = true }, enabled = progress == null,
+                    modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(16.dp)) {
+                    Icon(Icons.Rounded.CreateNewFolder, null); Spacer(Modifier.width(10.dp)); Text("Add a folder")
+                }
+            }
+            progress?.let { text ->
+                item {
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LumoraColors.Surface).padding(14.dp)) {
+                        Text(text, color = LumoraColors.TextPrimary, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(progress = { progressFraction }, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(6.dp))
+                        Text("Keep Lumora open until this finishes.", color = LumoraColors.TextMuted, fontSize = 12.sp)
+                    }
+                }
+            }
+            notice?.let { text ->
+                item {
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LumoraColors.Surface).padding(start = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(text, color = LumoraColors.Teal, fontSize = 13.sp, modifier = Modifier.weight(1f).padding(vertical = 12.dp))
+                        IconButton(onClick = { notice = null }) { Icon(Icons.Rounded.Close, "Dismiss", tint = LumoraColors.TextMuted) }
+                    }
+                }
+            }
+            item { SectionLabel("Encrypted albums") }
+            if (albums.isEmpty()) {
+                item {
+                    Text("Add a folder to encrypt it here. Lumora can keep the originals or remove them once every file is checked.",
+                        color = LumoraColors.TextSecondary, fontSize = 13.sp)
+                }
+            }
+            items(albums, key = { it.id }) { album ->
+                var menu by remember(album.id) { mutableStateOf(false) }
+                PrivateRow(
+                    icon = Icons.Rounded.Folder,
+                    title = album.name,
+                    subtitle = buildString {
+                        append("${album.itemCount} items")
+                        if (album.videoCount > 0) append(" · ${album.videoCount} videos")
+                    },
+                    onClick = { view = PrivateView.Encrypted(album) },
+                    onMenu = { menu = true }
+                ) {
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                            onClick = { menu = false; renameTarget = album })
+                        DropdownMenuItem(text = { Text("Delete album", color = LumoraColors.Danger) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = LumoraColors.Danger) },
+                            onClick = { menu = false; deleteTarget = album })
+                    }
+                }
+            }
+            item { SectionLabel("Hidden albums") }
+            if (hiddenAlbums.isEmpty()) {
+                item {
+                    Text("Hide an album from its menu in Albums. It disappears from Photos and Albums and shows up only here.",
+                        color = LumoraColors.TextSecondary, fontSize = 13.sp)
+                }
+            }
+            items(hiddenAlbums, key = { it.key }) { album ->
+                var menu by remember(album.key) { mutableStateOf(false) }
+                PrivateRow(
+                    icon = Icons.Rounded.VisibilityOff,
+                    title = album.name,
+                    subtitle = "${album.photos.size} photos · files untouched",
+                    cover = album.photos.firstOrNull()?.uri,
+                    onClick = { view = PrivateView.Hidden(album.key) },
+                    onMenu = { menu = true }
+                ) {
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Unhide") }, leadingIcon = { Icon(Icons.Rounded.Visibility, null) },
+                            onClick = { menu = false; onUnhide(album.key) })
+                    }
+                }
+            }
+        }
+    }
+
+    if (showImportChoice) {
+        AlertDialog(
+            onDismissRequest = { showImportChoice = false },
+            title = { Text("Add a folder") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ImportOption(Icons.Rounded.ContentCopy, "Copy & encrypt", "Originals stay where they are.") { startImport(false) }
+                    ImportOption(Icons.Rounded.DriveFileMove, "Move & encrypt",
+                        "Every file is encrypted and checked first. Then you choose whether to delete the originals.") { startImport(true) }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showImportChoice = false }) { Text("Cancel") } }
+        )
+    }
+
+    pendingDelete?.let { result ->
+        AlertDialog(
+            onDismissRequest = {},
+            icon = { Icon(Icons.Rounded.VerifiedUser, null, tint = LumoraColors.Teal) },
+            title = { Text("All ${result.verifiedSources.size} items verified") },
+            text = {
+                Text("Every file in \"${result.sourceFolderName}\" was encrypted and checked against the original. " +
+                    "Delete the ${result.verifiedSources.size} originals from the folder? This can't be undone.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    scope.launch {
+                        PrivateSpaceGuard.busy = true
+                        progress = "Deleting originals…"
+                        val outcome = withContext(Dispatchers.IO) {
+                            store.deleteVerifiedOriginals(result) { done, total ->
+                                progress = "Checking and deleting ${done + 1} of $total"
+                                progressFraction = done / total.coerceAtLeast(1).toFloat()
+                            }
                         }
+                        progress = null
+                        PrivateSpaceGuard.busy = false
+                        notice = if (outcome.kept == 0) "Moved ${outcome.deleted} items into ${result.album.name}."
+                        else "Moved ${outcome.deleted} items. ${outcome.kept} originals were kept because they changed or couldn't be checked again."
                     }
-                }
+                }) { Text("Delete originals", color = LumoraColors.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    notice = "Encrypted ${result.album.itemCount} items into ${result.album.name}. Originals were kept."
+                }) { Text("Keep originals") }
             }
-        }
-        return
+        )
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Private Space", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                Text("Encrypted albums · originals remain untouched", color = Color(0xFF9297A8), fontSize = 12.sp)
-            }
-            IconButton(onClick = ::lock) { Icon(Icons.Rounded.Lock, "Lock", tint = privateAccent) }
+    renameTarget?.let { album ->
+        NameDialog("Rename album", album.name, "Rename", onDismiss = { renameTarget = null }) { name ->
+            renameTarget = null
+            scope.launch { withContext(Dispatchers.IO) { store.renameAlbum(album.id, name) }; reload() }
         }
-        Spacer(Modifier.height(12.dp))
-        Button(onClick = { folderPicker.launch(null) }, enabled = !busy, modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = privateAccent, contentColor = Color(0xFF171421))) {
-            if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Icon(Icons.Rounded.CreateNewFolder, null)
-            Spacer(Modifier.width(8.dp)); Text(if (busy) "Encrypting folder…" else "Import entire folder")
+    }
+
+    deleteTarget?.let { album ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete \"${album.name}\"?") },
+            text = { Text("The ${album.itemCount} encrypted items in this album will be erased from Lumora. This can't be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteTarget = null
+                    scope.launch { withContext(Dispatchers.IO) { store.deleteAlbum(album.id) }; reload() }
+                }) { Text("Delete", color = LumoraColors.Danger) }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun ImportOption(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, body: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LumoraColors.Background).clickable(onClick = onClick).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = LumoraColors.Accent)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium)
+            Text(body, color = LumoraColors.TextSecondary, fontSize = 12.sp)
         }
-        message?.let { Text(it, color = Color(0xFF9DD9CF), fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp)) }
-        Spacer(Modifier.height(12.dp))
-        if (albums.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No private albums yet", color = Color(0xFF9297A8)) }
-        } else {
-            albums.forEach { album ->
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(privatePanel)
-                    .clickable { selectedAlbum = album }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Folder, null, tint = privateAccent, modifier = Modifier.size(28.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(album.name, color = Color.White, fontWeight = FontWeight.Medium)
-                        Text("${album.photoCount} encrypted items", color = Color(0xFF9297A8), fontSize = 12.sp)
-                    }
-                    Icon(Icons.Rounded.ChevronRight, null, tint = Color(0xFF858B9D))
-                }
-                Spacer(Modifier.height(9.dp))
+    }
+}
+
+@Composable
+private fun PrivateRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    cover: Uri? = null,
+    onClick: () -> Unit,
+    onMenu: () -> Unit,
+    menu: @Composable () -> Unit
+) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface).clickable(onClick = onClick)
+        .padding(start = 12.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
+            if (cover != null) AsyncImage(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            else Icon(icon, null, tint = LumoraColors.Accent)
+        }
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+            Text(title, color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = LumoraColors.TextSecondary, fontSize = 12.sp)
+        }
+        Box {
+            IconButton(onClick = onMenu) { Icon(Icons.Rounded.MoreVert, "Options for $title", tint = LumoraColors.TextMuted) }
+            menu()
+        }
+    }
+}
+
+@Composable
+private fun HiddenAlbumView(album: AlbumSummary, onBack: () -> Unit, onUnhide: () -> Unit) {
+    var viewing by remember { mutableStateOf<GalleryPhoto?>(null) }
+    BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxSize()) {
+        PrivateTopBar(album.name, "${album.photos.size} hidden photos", onBack) {
+            TextButton(onClick = onUnhide) { Text("Unhide") }
+        }
+        LazyVerticalGrid(GridCells.Fixed(3), contentPadding = PaddingValues(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            items(album.photos, key = { it.key }) { photo ->
+                AsyncImage(photo.uri, photo.name, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp))
+                    .clickable { viewing = photo }, contentScale = ContentScale.Crop)
             }
         }
     }
+    viewing?.let { photo -> PhotoViewer(album.photos, photo.key, onClose = { viewing = null }) }
+}
+
+@Composable
+private fun PrivateTopBar(title: String, subtitle: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Back", tint = LumoraColors.TextPrimary) }
+        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+            Text(title, color = LumoraColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = LumoraColors.TextSecondary, fontSize = 12.sp)
+        }
+        actions()
+    }
+}
+
+@Composable
+private fun EncryptedAlbumView(store: PrivateSpaceStore, album: PrivateSpaceStore.Album, onBack: () -> Unit, onLock: () -> Unit) {
+    var items by remember { mutableStateOf<List<PrivateSpaceStore.Item>?>(null) }
+    var openIndex by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(album.id) {
+        items = withContext(Dispatchers.IO) { store.items(album.id).sortedWith(compareBy({ it.relativePath.lowercase() }, { it.name.lowercase() })) }
+    }
+    val list = items
+    if (list != null && openIndex in list.indices) {
+        EncryptedViewer(store, list, openIndex, onClose = { openIndex = -1 })
+        return
+    }
+    BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxSize()) {
+        PrivateTopBar(album.name, "${album.itemCount} encrypted items", onBack) {
+            IconButton(onClick = onLock) { Icon(Icons.Rounded.Lock, "Lock now", tint = LumoraColors.Accent) }
+        }
+        if (list == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            return@Column
+        }
+        LazyVerticalGrid(GridCells.Fixed(3), contentPadding = PaddingValues(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            list.groupBy { it.relativePath }.forEach { (folder, group) ->
+                if (list.any { it.relativePath.isNotEmpty() }) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "header:$folder") {
+                        Text(folder.ifBlank { album.name }, color = LumoraColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 12.dp, bottom = 6.dp))
+                    }
+                }
+                items(group, key = { it.id }) { item ->
+                    EncryptedThumbnail(store, item, Modifier.clickable { openIndex = list.indexOf(item) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EncryptedThumbnail(store: PrivateSpaceStore, item: PrivateSpaceStore.Item, modifier: Modifier) {
+    val context = LocalContext.current
+    var bitmap by remember(item.id) { mutableStateOf(PrivateThumbnails.cache.get(item.id)) }
+    var failed by remember(item.id) { mutableStateOf(false) }
+    LaunchedEffect(item.id) {
+        if (bitmap != null) return@LaunchedEffect
+        val loaded = PrivateThumbnails.gate.withPermit {
+            withContext(Dispatchers.IO) { runCatching { decodePrivate(context, store, item, 360) }.getOrNull() }
+        }
+        if (loaded != null) { PrivateThumbnails.cache.put(item.id, loaded); bitmap = loaded } else failed = true
+    }
+    Box(modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp)).background(LumoraColors.Surface)
+        .semantics { contentDescription = item.name }, contentAlignment = Alignment.Center) {
+        val image = bitmap
+        when {
+            image != null -> Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            failed -> Icon(if (item.isVideo) Icons.Rounded.Movie else Icons.Rounded.BrokenImage, null, tint = LumoraColors.TextMuted)
+            else -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        }
+        if (item.isVideo) {
+            Icon(Icons.Rounded.PlayCircle, "Video", tint = Color.White, modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).size(22.dp))
+        }
+    }
+}
+
+/** Decrypts in memory and decodes at roughly [size] px. Videos return a frame from about one second in. */
+private suspend fun decodePrivate(context: android.content.Context, store: PrivateSpaceStore, item: PrivateSpaceStore.Item, size: Int): ImageBitmap? {
+    if (item.isVideo) {
+        val source = store.openVideo(item)
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(source)
+            val frame = if (Build.VERSION.SDK_INT >= 27)
+                retriever.getScaledFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, size, size)
+            else retriever.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            frame?.asImageBitmap()
+        } finally {
+            retriever.release()
+            source.close()
+        }
+    }
+    var bytes: ByteArray? = store.readBytes(item)
+    try {
+        val request = ImageRequest.Builder(context).data(bytes).size(size)
+            .memoryCachePolicy(CachePolicy.DISABLED).diskCachePolicy(CachePolicy.DISABLED).allowHardware(false).build()
+        val result = context.imageLoader.execute(request) as? SuccessResult ?: return null
+        return result.drawable.toBitmap().asImageBitmap()
+    } finally {
+        bytes?.fill(0)
+        bytes = null
+    }
+}
+
+@Composable
+private fun EncryptedViewer(store: PrivateSpaceStore, items: List<PrivateSpaceStore.Item>, startIndex: Int, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val pager = rememberPagerState(initialPage = startIndex, pageCount = { items.size })
+    BackHandler(onBack = onClose)
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        HorizontalPager(pager, Modifier.fillMaxSize(), key = { items[it].id }) { page ->
+            val item = items[page]
+            if (item.isVideo) EncryptedVideoPlayer(store, item, active = pager.currentPage == page)
+            else {
+                var image by remember(item.id) { mutableStateOf<ImageBitmap?>(null) }
+                var failed by remember(item.id) { mutableStateOf(false) }
+                LaunchedEffect(item.id) {
+                    image = withContext(Dispatchers.IO) { runCatching { decodePrivate(context, store, item, 2048) }.getOrNull() }
+                    failed = image == null
+                }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    image?.let { ZoomableBitmap(it, item.name) }
+                        ?: if (failed) Text("Couldn't open this item", color = LumoraColors.TextSecondary)
+                        else CircularProgressIndicator()
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).background(LumoraColors.Scrim).padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose) { Icon(Icons.Rounded.ArrowBack, "Back to album", tint = Color.White) }
+            Column(Modifier.weight(1f)) {
+                Text(items[pager.currentPage].name, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${pager.currentPage + 1} of ${items.size}", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoomableBitmap(bitmap: ImageBitmap, description: String) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    val state = rememberTransformableState { zoom, pan, _ ->
+        scale = (scale * zoom).coerceIn(1f, 5f)
+        offset = if (scale > 1f) offset + pan else Offset.Zero
+    }
+    Image(bitmap, description, contentScale = ContentScale.Fit,
+        modifier = Modifier.fillMaxSize()
+            .graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }
+            .transformable(state, enabled = scale > 1f)
+            .pointerInput(Unit) {
+                detectTapGestures(onDoubleTap = { if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f })
+            })
+}
+
+/** Plays an encrypted video by decrypting 64 KiB segments on demand; no plaintext file is written. */
+@Composable
+private fun EncryptedVideoPlayer(store: PrivateSpaceStore, item: PrivateSpaceStore.Item, active: Boolean) {
+    var player by remember(item.id) { mutableStateOf<MediaPlayer?>(null) }
+    var prepared by remember(item.id) { mutableStateOf(false) }
+    var playing by remember(item.id) { mutableStateOf(false) }
+    var duration by remember(item.id) { mutableIntStateOf(0) }
+    var position by remember(item.id) { mutableIntStateOf(0) }
+    var aspect by remember(item.id) { mutableFloatStateOf(16f / 9f) }
+    var error by remember(item.id) { mutableStateOf<String?>(null) }
+    var surface by remember(item.id) { mutableStateOf<Surface?>(null) }
+
+    DisposableEffect(item.id) {
+        val mediaPlayer = MediaPlayer()
+        var source: android.media.MediaDataSource? = null
+        try {
+            source = store.openVideo(item)
+            mediaPlayer.setDataSource(source)
+            mediaPlayer.setOnPreparedListener { duration = it.duration; prepared = true }
+            mediaPlayer.setOnVideoSizeChangedListener { _, w, h -> if (w > 0 && h > 0) aspect = w.toFloat() / h }
+            mediaPlayer.setOnCompletionListener { playing = false; position = duration }
+            mediaPlayer.setOnErrorListener { _, _, _ -> error = "This video can't be played on this phone"; playing = false; true }
+            mediaPlayer.prepareAsync()
+            player = mediaPlayer
+        } catch (e: Exception) {
+            error = e.message ?: "Couldn't open this video"
+        }
+        onDispose {
+            player = null
+            mediaPlayer.release()
+            source?.close()
+            surface?.release()
+        }
+    }
+    LaunchedEffect(player, surface) { player?.setSurface(surface) }
+    LaunchedEffect(active) { if (!active) { player?.takeIf { prepared && it.isPlaying }?.pause(); playing = false } }
+    LaunchedEffect(playing) {
+        while (playing) { position = player?.currentPosition ?: position; delay(250) }
+    }
+
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        AndroidView(factory = { ctx ->
+            TextureView(ctx).apply {
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, w: Int, h: Int) { surface = Surface(texture) }
+                    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, w: Int, h: Int) {}
+                    override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean { player?.setSurface(null); surface = null; return true }
+                    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
+                }
+            }
+        }, modifier = Modifier.fillMaxWidth().aspectRatio(aspect))
+
+        error?.let { Text(it, color = LumoraColors.TextSecondary, modifier = Modifier.padding(24.dp), textAlign = TextAlign.Center) }
+        if (error == null) {
+            if (!prepared) CircularProgressIndicator()
+            else if (!playing) {
+                Surface(shape = CircleShape, color = LumoraColors.Scrim, modifier = Modifier.size(72.dp).clickable {
+                    player?.let { if (position >= duration) it.seekTo(0); it.start(); playing = true }
+                }) {
+                    Box(contentAlignment = Alignment.Center) { Icon(Icons.Rounded.PlayArrow, "Play", tint = Color.White, modifier = Modifier.size(40.dp)) }
+                }
+            }
+        }
+        if (prepared && error == null) {
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(LumoraColors.Scrim).padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Slider(value = position.toFloat(), valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
+                    onValueChange = { position = it.toInt(); player?.seekTo(it.toInt()) })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = {
+                        player?.let { if (playing) { it.pause(); playing = false } else { it.start(); playing = true } }
+                    }) { Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White) }
+                    Text("${formatTime(position)} / ${formatTime(duration)}", color = Color.White, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+private fun formatTime(ms: Int): String {
+    val total = ms / 1000
+    return "%d:%02d".format(total / 60, total % 60)
 }

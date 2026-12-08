@@ -1,9 +1,9 @@
 package com.aman.lumora
 
 import android.content.Context
+import android.media.MediaDataSource
 import android.net.Uri
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -12,189 +12,308 @@ import java.io.FileOutputStream
 import java.security.KeyStore
 import java.util.UUID
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
+import javax.crypto.CipherInputStream
 import javax.crypto.SecretKey
-import javax.crypto.CipherOutputStream
 import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Encrypted, app-private storage for Private Space.
  *
- * Each imported source file is encrypted independently with AES-256-GCM.
- * Album names and relative paths are retained in the private index so folder
- * grouping can be reconstructed without exposing plaintext media in shared storage.
+ * Media is stored in [SecureMediaFormat] (per-file keys wrapped by the Keystore, 64 KiB
+ * authenticated segments). The index of albums, names and folder paths is itself encrypted
+ * in the same format, so nothing readable about private albums sits on disk. Photos are
+ * decrypted into memory for display, and videos are streamed through [MediaDataSource], so
+ * no plaintext copy is written. Files from Lumora 1.x are upgraded in place after unlock.
  */
-class PrivateSpaceStore(private val context: Context) {
-    data class Album(
-        val id: String,
-        val name: String,
-        val photoCount: Int,
-        val importedAt: Long
-    )
+class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWrapper = KeystoreKeyWrapper.shared) {
+    data class Album(val id: String, val name: String, val itemCount: Int, val videoCount: Int, val importedAt: Long)
 
-    data class Photo(
+    data class Item(
         val id: String,
         val albumId: String,
         val name: String,
         val relativePath: String,
-        val encryptedFile: File
+        val file: File,
+        val isVideo: Boolean,
+        val sha256: String?
     )
 
-    private val root = File(context.filesDir, "private_space").apply { mkdirs() }
-    private val indexFile = File(root, "index.json")
-    private val keyAlias = "com.aman.lumora.private-space.aes"
+    /** One source file that was encrypted and verified, kept until the owner confirms deleting it. */
+    data class VerifiedSource(
+        val uri: Uri, val name: String, val length: Long, val lastModified: Long,
+        val itemId: String, val sha256: String
+    )
 
-    fun albums(): List<Album> = readIndex().optJSONArray("albums").asList().map { item ->
-        Album(item.getString("id"), item.getString("name"), item.getJSONArray("photos").length(),
-            item.optLong("importedAt"))
+    data class ImportResult(val album: Album, val verifiedSources: List<VerifiedSource>, val sourceFolderName: String)
+
+    data class DeleteResult(val deleted: Int, val kept: Int)
+
+    private val root = File(context.filesDir, "private_space").apply { mkdirs() }
+    private val indexFile = File(root, "index.lmr")
+    private val legacyIndexFile = File(root, "index.json")
+    private val legacyKeyAlias = "com.aman.lumora.private-space.aes"
+
+    // ---- Index -------------------------------------------------------------------------------
+
+    fun albums(): List<Album> = readIndex().optJSONArray("albums").objects().map { item ->
+        val photos = item.optJSONArray("photos").objects()
+        Album(item.getString("id"), item.getString("name"), photos.size,
+            photos.count { isVideoName(it.optString("name")) }, item.optLong("importedAt"))
     }.sortedByDescending { it.importedAt }
 
-    fun photos(albumId: String): List<Photo> {
-        val album = readIndex().optJSONArray("albums").asList()
-            .firstOrNull { it.optString("id") == albumId } ?: return emptyList()
-        return album.getJSONArray("photos").asList().mapNotNull { item ->
+    fun items(albumId: String): List<Item> {
+        val album = readIndex().optJSONArray("albums").objects().firstOrNull { it.optString("id") == albumId } ?: return emptyList()
+        return album.optJSONArray("photos").objects().mapNotNull { item ->
             val file = File(root, item.optString("storedName"))
-            if (!file.isFile) null else Photo(item.getString("id"), albumId,
-                item.getString("name"), item.optString("relativePath"), file)
+            if (!file.isFile) null else Item(item.getString("id"), albumId, item.getString("name"),
+                item.optString("relativePath"), file, isVideoName(item.getString("name")),
+                item.optString("sha256").takeIf { it.isNotBlank() })
         }
     }
 
-    /** Imports an entire picked folder, retaining all nested folder paths. */
     @Synchronized
-    fun importAlbum(treeUri: Uri, requestedName: String? = null): Album {
-        val source = DocumentFile.fromTreeUri(context, treeUri)
-            ?: error("The selected folder is no longer available")
-        require(source.isDirectory) { "Select a folder to import" }
-        val albumId = UUID.randomUUID().toString()
-        val albumName = requestedName?.takeIf { it.isNotBlank() } ?: source.name ?: "Imported album"
-        val albumDir = File(root, albumId).apply { mkdirs() }
-        val entries = JSONArray()
-        var count = 0
+    fun renameAlbum(albumId: String, name: String) {
+        val clean = name.trim().take(80)
+        require(clean.isNotEmpty()) { "Album name can't be empty" }
+        val index = readIndex()
+        index.optJSONArray("albums").objects().firstOrNull { it.optString("id") == albumId }?.put("name", clean)
+        writeIndex(index)
+    }
 
+    /** Removes a private album and its encrypted files. Originals were handled at import time. */
+    @Synchronized
+    fun deleteAlbum(albumId: String) {
+        val index = readIndex()
+        val kept = JSONArray()
+        index.optJSONArray("albums").objects().forEach { item ->
+            if (item.optString("id") == albumId) File(root, albumId).deleteRecursively() else kept.put(item)
+        }
+        index.put("albums", kept)
+        writeIndex(index)
+    }
+
+    // ---- Import, verification and Move & Encrypt ---------------------------------------------
+
+    /**
+     * Encrypts every supported file in the picked folder (nested folders included), then
+     * decrypts each encrypted copy again and checks its SHA-256 and length against what was
+     * read from the source. The album is only saved if every file verifies; otherwise all
+     * encrypted copies are removed and nothing else is touched. Originals are never deleted
+     * here: see [deleteVerifiedOriginals].
+     */
+    @Synchronized
+    fun importFolder(treeUri: Uri, onProgress: (done: Int, total: Int, phase: String) -> Unit = { _, _, _ -> }): ImportResult {
+        val source = DocumentFile.fromTreeUri(context, treeUri) ?: error("The selected folder is no longer available")
+        require(source.isDirectory) { "Select a folder to import" }
+        data class Pending(val doc: DocumentFile, val name: String, val relative: String)
+        val pending = mutableListOf<Pending>()
         fun visit(directory: DocumentFile, relative: String) {
             directory.listFiles().forEach { child ->
-                val name = child.name ?: "Untitled"
-                if (child.isDirectory) {
-                    visit(child, if (relative.isEmpty()) name else "$relative/$name")
-                } else if (child.isFile && isSupportedMedia(name)) {
-                    val photoId = UUID.randomUUID().toString()
-                    val storedName = "$photoId.lumora"
-                    val destination = File(albumDir, storedName)
-                    context.contentResolver.openInputStream(child.uri)?.use { input ->
-                        encryptToFile(input, destination)
-                    } ?: error("Unable to read $name")
-                    entries.put(JSONObject().apply {
-                        put("id", photoId)
-                        put("name", name)
-                        put("relativePath", relative)
-                        put("storedName", "$albumId/$storedName")
-                    })
-                    count++
-                }
+                val name = child.name ?: return@forEach
+                if (child.isDirectory) visit(child, if (relative.isEmpty()) name else "$relative/$name")
+                else if (child.isFile && isSupportedMedia(name)) pending += Pending(child, name, relative)
             }
         }
+        visit(source, "")
+        require(pending.isNotEmpty()) { "That folder has no photos or videos Lumora can import" }
 
+        val albumId = UUID.randomUUID().toString()
+        val albumName = source.name ?: "Imported album"
+        val albumDir = File(root, albumId).apply { mkdirs() }
+        val entries = JSONArray()
+        val verified = mutableListOf<VerifiedSource>()
         try {
-            visit(source, "")
-            require(count > 0) { "The selected folder contains no supported photos or videos" }
+            pending.forEachIndexed { i, entry ->
+                onProgress(i, pending.size, "Encrypting")
+                val lengthBefore = entry.doc.length()
+                val modifiedBefore = entry.doc.lastModified()
+                val photoId = UUID.randomUUID().toString()
+                val destination = File(albumDir, "$photoId.lumora")
+                val partial = File(albumDir, "$photoId.part")
+                val written = context.contentResolver.openInputStream(entry.doc.uri)?.use { input ->
+                    FileOutputStream(partial).use { out ->
+                        SecureMediaFormat.encrypt(input, out, wrapper).also { out.fd.sync() }
+                    }
+                } ?: error("Couldn't read ${entry.name}")
+                check(partial.renameTo(destination)) { "Couldn't save ${entry.name}" }
+
+                onProgress(i, pending.size, "Verifying")
+                val (plainLength, hash) = SecureMediaFormat.sha256Of(destination, wrapper)
+                check(plainLength == written.plainLength && hash == written.sha256) {
+                    "${entry.name} didn't verify after encryption, so nothing was imported"
+                }
+                check(lengthBefore <= 0 || lengthBefore == written.plainLength) {
+                    "${entry.name} changed while it was being read, so nothing was imported"
+                }
+                entries.put(JSONObject()
+                    .put("id", photoId)
+                    .put("name", entry.name)
+                    .put("relativePath", entry.relative)
+                    .put("storedName", "$albumId/${destination.name}")
+                    .put("size", written.plainLength)
+                    .put("sha256", written.sha256))
+                verified += VerifiedSource(entry.doc.uri, entry.name, written.plainLength, modifiedBefore, photoId, written.sha256)
+            }
+            onProgress(pending.size, pending.size, "Saving")
+            val importedAt = System.currentTimeMillis()
             val index = readIndex()
-            val albumArray = index.optJSONArray("albums") ?: JSONArray()
-            albumArray.put(JSONObject().apply {
-                put("id", albumId)
-                put("name", albumName)
-                put("importedAt", System.currentTimeMillis())
-                put("photos", entries)
-            })
-            index.put("albums", albumArray)
+            val albums = index.optJSONArray("albums") ?: JSONArray()
+            albums.put(JSONObject().put("id", albumId).put("name", albumName).put("importedAt", importedAt).put("photos", entries))
+            index.put("albums", albums)
             writeIndex(index)
-            return Album(albumId, albumName, count, System.currentTimeMillis())
+            // Read the index back: the album must be there before anything may be deleted.
+            val saved = items(albumId)
+            check(saved.size == verified.size) { "The private album didn't save correctly, so nothing was imported" }
+            val album = Album(albumId, albumName, saved.size, saved.count { it.isVideo }, importedAt)
+            return ImportResult(album, verified, albumName)
         } catch (error: Throwable) {
             albumDir.deleteRecursively()
             throw error
         }
     }
 
-    /** Decrypts one item to cache for display/share; never writes plaintext to shared storage. */
-    fun openForViewing(photo: Photo): File {
-        val output = File(context.cacheDir, "private-preview-${photo.id}-${photo.name}")
-        decryptToFile(photo.encryptedFile, output)
-        return output
+    /**
+     * Deletes originals that [importFolder] encrypted and verified. Before each delete the
+     * encrypted copy is checked again, and a source whose size or date changed since import is
+     * kept. Folders are left in place.
+     */
+    fun deleteVerifiedOriginals(result: ImportResult, onProgress: (Int, Int) -> Unit = { _, _ -> }): DeleteResult {
+        val stored = items(result.album.id).associateBy { it.id }
+        var deleted = 0
+        var kept = 0
+        result.verifiedSources.forEachIndexed { i, source ->
+            onProgress(i, result.verifiedSources.size)
+            val ok = try {
+                // The encrypted copy must still exist and still decrypt to the same bytes.
+                val copy = stored[source.itemId]
+                val copyOk = copy != null && SecureMediaFormat.sha256Of(copy.file, wrapper) == (source.length to source.sha256)
+                val doc = DocumentFile.fromSingleUri(context, source.uri)
+                val unchanged = doc != null && doc.exists() && doc.length() == source.length &&
+                    (source.lastModified == 0L || doc.lastModified() == source.lastModified)
+                copyOk && unchanged && DocumentsContract.deleteDocument(context.contentResolver, source.uri)
+            } catch (_: Exception) {
+                false
+            }
+            if (ok) deleted++ else kept++
+        }
+        return DeleteResult(deleted, kept)
     }
 
-    fun clearViewingCache() {
-        context.cacheDir.listFiles()?.filter { it.name.startsWith("private-preview-") }?.forEach { it.delete() }
+    // ---- Reading -------------------------------------------------------------------------------
+
+    /** Decrypts a photo into memory. Nothing is written to disk. */
+    fun readBytes(item: Item): ByteArray =
+        if (SecureMediaFormat.isCurrentFormat(item.file)) SecureMediaFormat.decryptBytes(item.file, wrapper)
+        else legacyDecrypt(item.file)
+
+    /** Streams a video for MediaPlayer / MediaMetadataRetriever without a plaintext copy. */
+    fun openVideo(item: Item): MediaDataSource {
+        check(SecureMediaFormat.isCurrentFormat(item.file)) { "This video is still being upgraded. Try again in a moment." }
+        val reader = SecureMediaFormat.Reader(item.file, wrapper)
+        return object : MediaDataSource() {
+            override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int) = reader.readAt(position, buffer, offset, size)
+            override fun getSize() = reader.plainLength
+            override fun close() = reader.close()
+        }
+    }
+
+    /** True when files from Lumora 1.x still need upgrading to the current format. */
+    fun hasLegacyItems(): Boolean = albums().any { album -> items(album.id).any { !SecureMediaFormat.isCurrentFormat(it.file) } }
+
+    /**
+     * Re-encrypts files from Lumora 1.x into the current format. Each file is written to a
+     * temporary file, verified, and only then swapped in; a file that fails stays as it was.
+     */
+    fun upgradeLegacyItems(onProgress: (Int, Int) -> Unit = { _, _ -> }): Int {
+        val legacy = albums().flatMap { items(it.id) }.filterNot { SecureMediaFormat.isCurrentFormat(it.file) }
+        var upgraded = 0
+        legacy.forEachIndexed { i, item ->
+            onProgress(i, legacy.size)
+            val temp = File(item.file.parentFile, item.file.name + ".upgrade")
+            try {
+                val written = legacyStream(item.file).use { input ->
+                    FileOutputStream(temp).use { out -> SecureMediaFormat.encrypt(input, out, wrapper).also { out.fd.sync() } }
+                }
+                val (length, hash) = SecureMediaFormat.sha256Of(temp, wrapper)
+                if (length == written.plainLength && hash == written.sha256 && temp.renameTo(item.file)) {
+                    upgraded++
+                    synchronized(this) {
+                        val index = readIndex()
+                        index.optJSONArray("albums").objects().flatMap { it.optJSONArray("photos").objects() }
+                            .firstOrNull { it.optString("id") == item.id }?.put("sha256", hash)?.put("size", length)
+                        writeIndex(index)
+                    }
+                }
+            } catch (_: Throwable) {
+                // Keep the 1.x file; it can still be opened and will be tried again next unlock.
+            } finally {
+                temp.delete()
+            }
+        }
+        return upgraded
+    }
+
+    // ---- Internals -----------------------------------------------------------------------------
+
+    @Synchronized
+    private fun readIndex(): JSONObject {
+        if (indexFile.isFile) return JSONObject(String(SecureMediaFormat.decryptBytes(indexFile, wrapper), Charsets.UTF_8))
+        if (legacyIndexFile.isFile) {
+            // Lumora 1.x kept the index as plain JSON. Encrypt it and remove the readable copy.
+            val legacy = JSONObject(legacyIndexFile.readText())
+            writeIndex(legacy)
+            legacyIndexFile.delete()
+            return legacy
+        }
+        return JSONObject().put("albums", JSONArray())
     }
 
     @Synchronized
-    fun deleteAlbum(albumId: String) {
-        val index = readIndex()
-        val albums = index.optJSONArray("albums") ?: JSONArray()
-        val kept = JSONArray()
-        for (i in 0 until albums.length()) {
-            val item = albums.getJSONObject(i)
-            if (item.optString("id") == albumId) File(root, albumId).deleteRecursively()
-            else kept.put(item)
+    private fun writeIndex(index: JSONObject) {
+        val temp = File(root, "index.lmr.tmp")
+        FileOutputStream(temp).use { out ->
+            out.write(SecureMediaFormat.encryptBytes(index.toString().toByteArray(Charsets.UTF_8), wrapper))
+            out.fd.sync()
         }
-        index.put("albums", kept)
-        writeIndex(index)
-    }
-
-    private fun encryptToFile(input: java.io.InputStream, destination: File) {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        FileOutputStream(destination).use { fileOut ->
-            fileOut.write(cipher.iv)
-            CipherOutputStream(fileOut, cipher).use { cipherOut -> input.copyTo(cipherOut) }
+        if (!temp.renameTo(indexFile)) {
+            indexFile.delete()
+            check(temp.renameTo(indexFile)) { "Couldn't save the private index" }
         }
     }
 
-    private fun decryptToFile(source: File, destination: File) {
-        source.inputStream().use { input ->
+    private fun legacyKey(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        return store.getKey(legacyKeyAlias, null) as? SecretKey ?: error("The 1.x Private Space key is missing")
+    }
+
+    private fun legacyStream(file: File): java.io.InputStream {
+        val input = file.inputStream()
+        try {
             val iv = ByteArray(12)
             require(input.read(iv) == iv.size) { "Invalid encrypted media file" }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-            FileOutputStream(destination).use { output ->
-                CipherOutputStream(output, cipher).use { cipherOut -> input.copyTo(cipherOut) }
-            }
+            cipher.init(Cipher.DECRYPT_MODE, legacyKey(), GCMParameterSpec(128, iv))
+            return CipherInputStream(input, cipher)
+        } catch (error: Throwable) {
+            input.close()
+            throw error
         }
     }
 
-    private fun getOrCreateKey(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(keyAlias, null) as? SecretKey)?.let { return it }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        generator.init(KeyGenParameterSpec.Builder(keyAlias,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-            .setKeySize(256)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setRandomizedEncryptionRequired(true)
-            .build())
-        return generator.generateKey()
-    }
+    private fun legacyDecrypt(file: File): ByteArray = legacyStream(file).use { it.readBytes() }
 
-    private fun readIndex(): JSONObject = if (indexFile.isFile) {
-        JSONObject(indexFile.readText())
-    } else JSONObject().put("albums", JSONArray())
+    private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
 
-    private fun writeIndex(index: JSONObject) {
-        val temp = File(root, "index.tmp")
-        temp.writeText(index.toString())
-        if (!temp.renameTo(indexFile)) {
-            indexFile.writeText(temp.readText())
-            temp.delete()
+    companion object {
+        private val imageTypes = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp")
+        private val videoTypes = setOf("mp4", "mkv", "mov", "webm", "3gp", "m4v")
+
+        fun isVideoName(name: String) = name.substringAfterLast('.', "").lowercase() in videoTypes
+        fun isSupportedMedia(name: String) = name.substringAfterLast('.', "").lowercase().let { it in imageTypes || it in videoTypes }
+
+        /** Removes plaintext previews that Lumora 1.x left in the cache. Call at app start. */
+        fun wipeLegacyPreviews(context: Context) {
+            context.cacheDir.listFiles()?.filter { it.name.startsWith("private-preview-") }?.forEach { it.delete() }
         }
     }
-
-    private fun JSONArray?.asList(): List<JSONObject> {
-        if (this == null) return emptyList()
-        return (0 until length()).map { getJSONObject(it) }
-    }
-
-    private fun isSupportedMedia(name: String): Boolean =
-        name.substringAfterLast('.', "").lowercase() in setOf(
-            "jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp",
-            "mp4", "mkv", "mov", "webm", "3gp"
-        )
 }

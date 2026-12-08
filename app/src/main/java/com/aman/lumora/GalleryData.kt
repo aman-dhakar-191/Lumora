@@ -1,0 +1,263 @@
+package com.aman.lumora
+
+import android.content.ContentUris
+import android.content.Context
+import android.content.Intent
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import androidx.documentfile.provider.DocumentFile
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+/** A photo Lumora can show. [key] is stable across launches and is what albums store. */
+data class GalleryPhoto(
+    val key: String,
+    val uri: Uri,
+    val name: String,
+    val dateSeconds: Long,
+    val albumKey: String,
+    val albumName: String,
+    val folderPath: String
+)
+
+/** An album as the Albums tab shows it: a device folder, a Lumora-only folder or a Lumora album. */
+data class AlbumSummary(
+    val key: String,
+    val name: String,
+    val photos: List<GalleryPhoto>,
+    val kind: Kind,
+    val folderPath: String = ""
+) {
+    enum class Kind { Device, LumoraOnly, Lumora }
+    val lastUpdated: Long get() = photos.maxOfOrNull { it.dateSeconds } ?: 0L
+}
+
+/** Lumora's own albums, hidden albums and Lumora-only folders, saved encrypted on the device. */
+data class Library(
+    val albums: List<LumoraAlbum> = emptyList(),
+    val hidden: Set<String> = emptySet(),
+    val lumoraOnly: List<LumoraOnlyFolder> = emptyList()
+) {
+    data class LumoraAlbum(val id: String, val name: String, val createdAt: Long, val items: List<String>) {
+        val key get() = "lumora:$id"
+    }
+    data class LumoraOnlyFolder(val treeUri: String, val name: String, val folderPath: String) {
+        val key get() = "folder:$treeUri"
+    }
+
+    fun createAlbum(name: String, items: List<String> = emptyList()): Pair<Library, LumoraAlbum> {
+        val album = LumoraAlbum(UUID.randomUUID().toString(), name.trim().take(80), System.currentTimeMillis(), items.distinct())
+        return copy(albums = albums + album) to album
+    }
+    fun renameAlbum(id: String, name: String) = copy(albums = albums.map { if (it.id == id) it.copy(name = name.trim().take(80)) else it })
+    fun deleteAlbum(id: String) = copy(albums = albums.filterNot { it.id == id }, hidden = hidden - "lumora:$id")
+    fun addTo(id: String, keys: Collection<String>) =
+        copy(albums = albums.map { if (it.id == id) it.copy(items = (it.items + keys).distinct()) else it })
+    fun removeFrom(id: String, keys: Collection<String>) =
+        copy(albums = albums.map { if (it.id == id) it.copy(items = it.items - keys.toSet()) else it })
+    fun hide(key: String) = copy(hidden = hidden + key)
+    fun unhide(key: String) = copy(hidden = hidden - key)
+}
+
+/**
+ * Persists [Library] in Lumora's encrypted format, so the list of hidden albums and
+ * Lumora-only folders isn't readable from app storage.
+ */
+class LibraryStore(context: Context, private val wrapper: KeyWrapper = KeystoreKeyWrapper.shared) {
+    private val file = File(context.filesDir, "library.lmr")
+
+    @Synchronized
+    fun load(): Library {
+        if (!file.isFile) return Library()
+        return try {
+            val json = JSONObject(String(SecureMediaFormat.decryptBytes(file, wrapper), Charsets.UTF_8))
+            Library(
+                albums = json.optJSONArray("albums").objects().map { a ->
+                    Library.LumoraAlbum(a.getString("id"), a.getString("name"), a.optLong("createdAt"),
+                        a.optJSONArray("items").strings())
+                },
+                hidden = json.optJSONArray("hidden").strings().toSet(),
+                lumoraOnly = json.optJSONArray("lumoraOnly").objects().map { f ->
+                    Library.LumoraOnlyFolder(f.getString("treeUri"), f.getString("name"), f.optString("folderPath"))
+                }
+            )
+        } catch (_: Exception) {
+            // Keep the unreadable file aside rather than overwrite it with an empty library.
+            file.renameTo(File(file.parentFile, "library.lmr.unreadable-${System.currentTimeMillis()}"))
+            Library()
+        }
+    }
+
+    @Synchronized
+    fun save(library: Library) {
+        val json = JSONObject()
+            .put("albums", JSONArray().apply {
+                library.albums.forEach { a ->
+                    put(JSONObject().put("id", a.id).put("name", a.name).put("createdAt", a.createdAt)
+                        .put("items", JSONArray(a.items)))
+                }
+            })
+            .put("hidden", JSONArray(library.hidden.toList()))
+            .put("lumoraOnly", JSONArray().apply {
+                library.lumoraOnly.forEach { put(JSONObject().put("treeUri", it.treeUri).put("name", it.name).put("folderPath", it.folderPath)) }
+            })
+        val temp = File(file.parentFile, "library.lmr.tmp")
+        temp.writeBytes(SecureMediaFormat.encryptBytes(json.toString().toByteArray(Charsets.UTF_8), wrapper))
+        if (!temp.renameTo(file)) {
+            file.delete()
+            check(temp.renameTo(file)) { "Couldn't save your albums" }
+        }
+    }
+}
+
+/** Reads photos from MediaStore plus any Lumora-only folders (which MediaStore no longer lists). */
+fun loadPhotos(context: Context, lumoraOnly: List<Library.LumoraOnlyFolder>): List<GalleryPhoto> {
+    val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    val usePath = Build.VERSION.SDK_INT >= 29
+    @Suppress("DEPRECATION")
+    val pathColumn = if (usePath) MediaStore.Images.Media.RELATIVE_PATH else MediaStore.Images.Media.DATA
+    val projection = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME,
+        MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.DATE_TAKEN, MediaStore.Images.Media.BUCKET_ID,
+        MediaStore.Images.Media.BUCKET_DISPLAY_NAME, pathColumn)
+    val hiddenPaths = lumoraOnly.map { normalizeFolder(it.folderPath) }.toSet()
+    val result = mutableListOf<GalleryPhoto>()
+    context.contentResolver.query(collection, projection, null, null, "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { cursor ->
+        val id = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+        val name = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+        val added = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+        val taken = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
+        val bucketId = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_ID)
+        val bucketName = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+        val path = cursor.getColumnIndexOrThrow(pathColumn)
+        while (cursor.moveToNext()) {
+            val rawPath = cursor.getString(path).orEmpty()
+            val folder = normalizeFolder(if (usePath) rawPath else relativeFromAbsolute(File(rawPath).parent.orEmpty()))
+            // A Lumora-only folder can linger in MediaStore until Android rescans it; show it once.
+            if (folder in hiddenPaths) continue
+            val photoId = cursor.getLong(id)
+            val takenMs = cursor.getLong(taken)
+            result += GalleryPhoto(
+                key = "ms:$photoId",
+                uri = ContentUris.withAppendedId(collection, photoId),
+                name = cursor.getString(name) ?: "Photo",
+                dateSeconds = if (takenMs > 0) takenMs / 1000 else cursor.getLong(added),
+                albumKey = "device:" + (cursor.getString(bucketId) ?: "unknown"),
+                albumName = cursor.getString(bucketName)?.ifBlank { null } ?: "Other",
+                folderPath = folder
+            )
+        }
+    }
+    lumoraOnly.forEach { folder -> result += LumoraOnlyFolders.list(context, folder) }
+    return result.sortedByDescending { it.dateSeconds }
+}
+
+private fun normalizeFolder(path: String) = path.trim('/').lowercase()
+
+private fun relativeFromAbsolute(absolute: String): String {
+    val root = Environment.getExternalStorageDirectory().absolutePath
+    return if (absolute.startsWith(root)) absolute.removePrefix(root).trim('/') else absolute.trim('/')
+}
+
+/**
+ * Lumora-only folders: a `.nomedia` file tells other gallery apps to skip the folder, while
+ * Lumora keeps reading it through the folder access the owner granted. Nothing is moved.
+ */
+object LumoraOnlyFolders {
+    private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
+
+    /** Points the system folder picker at the album's folder. */
+    fun initialUri(folderPath: String): Uri =
+        DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_AUTHORITY, "primary:" + folderPath.trim('/'))
+
+    /** The folder path inside its storage volume, e.g. `Pictures/Trips`, or null for an unknown provider. */
+    fun folderPathOf(treeUri: Uri): String? {
+        if (treeUri.authority != EXTERNAL_STORAGE_AUTHORITY) return null
+        return DocumentsContract.getTreeDocumentId(treeUri).substringAfter(':', "").trim('/')
+    }
+
+    sealed interface Outcome {
+        data class Done(val folder: Library.LumoraOnlyFolder) : Outcome
+        data class Failed(val message: String) : Outcome
+    }
+
+    fun enable(context: Context, treeUri: Uri, album: AlbumSummary): Outcome {
+        val picked = folderPathOf(treeUri) ?: return Outcome.Failed("Pick the album's folder on this phone's storage.")
+        if (!picked.equals(album.folderPath.trim('/'), ignoreCase = true)) {
+            return Outcome.Failed("That's a different folder. Pick \"${album.folderPath.trim('/')}\".")
+        }
+        val tree = DocumentFile.fromTreeUri(context, treeUri) ?: return Outcome.Failed("That folder isn't available.")
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        try {
+            context.contentResolver.takePersistableUriPermission(treeUri, flags)
+        } catch (_: SecurityException) {
+            return Outcome.Failed("Lumora needs permission to that folder to keep showing it.")
+        }
+        if (tree.findFile(".nomedia") == null) {
+            val marker = tree.createFile("application/octet-stream", ".nomedia")
+            if (marker == null || marker.name != ".nomedia") {
+                marker?.delete()
+                context.contentResolver.releasePersistableUriPermission(treeUri, flags)
+                return Outcome.Failed("Android didn't let Lumora mark that folder.")
+            }
+        }
+        rescan(context, treeUri)
+        return Outcome.Done(Library.LumoraOnlyFolder(treeUri.toString(), album.name, picked))
+    }
+
+    /** Removes the `.nomedia` marker so every gallery shows the folder again. */
+    fun disable(context: Context, folder: Library.LumoraOnlyFolder): Boolean {
+        val treeUri = Uri.parse(folder.treeUri)
+        val tree = DocumentFile.fromTreeUri(context, treeUri) ?: return false
+        val marker = tree.findFile(".nomedia")
+        if (marker != null && !marker.delete()) return false
+        rescan(context, treeUri)
+        try {
+            context.contentResolver.releasePersistableUriPermission(treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        } catch (_: SecurityException) {
+        }
+        return true
+    }
+
+    fun list(context: Context, folder: Library.LumoraOnlyFolder): List<GalleryPhoto> {
+        val treeUri = Uri.parse(folder.treeUri)
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
+        val projection = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+        val result = mutableListOf<GalleryPhoto>()
+        try {
+            context.contentResolver.query(children, projection, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val mime = cursor.getString(2).orEmpty()
+                    if (!mime.startsWith("image/")) continue
+                    val documentId = cursor.getString(0)
+                    val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
+                    result += GalleryPhoto("doc:$uri", uri, cursor.getString(1) ?: "Photo", cursor.getLong(3) / 1000,
+                        folder.key, folder.name, normalizeFolder(folder.folderPath))
+                }
+            }
+        } catch (_: Exception) {
+            // Access was revoked or the folder was removed; the folder shows as empty until fixed in Settings.
+        }
+        return result
+    }
+
+    private fun rescan(context: Context, treeUri: Uri) {
+        val documentId = DocumentsContract.getTreeDocumentId(treeUri)
+        val volume = documentId.substringBefore(':')
+        val relative = documentId.substringAfter(':', "")
+        val base = if (volume == "primary") Environment.getExternalStorageDirectory().absolutePath else "/storage/$volume"
+        val directory = File(base, relative)
+        val paths = listOf(directory.absolutePath) + (directory.listFiles()?.map { it.absolutePath } ?: emptyList())
+        MediaScannerConnection.scanFile(context, paths.toTypedArray(), null, null)
+    }
+}
+
+private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
+private fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { getString(it) }
