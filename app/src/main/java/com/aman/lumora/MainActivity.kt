@@ -7,11 +7,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -31,6 +33,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,7 +47,7 @@ import kotlinx.coroutines.withContext
 
 data class GalleryPhoto(val id: Long, val uri: Uri, val name: String, val date: Long, val albumId: String, val albumName: String)
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = android.graphics.Color.rgb(15, 17, 24)
@@ -80,6 +84,7 @@ private fun LumoraApp() {
     }
     var albumSort by remember { mutableStateOf(preferences.getString("album_sort", "Name A–Z") ?: "Name A–Z") }
     var showSortMenu by remember { mutableStateOf(false) }
+    var privateGestureArmed by remember { mutableStateOf(false) }
 
     val permissions = remember {
         if (Build.VERSION.SDK_INT >= 34) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
@@ -147,7 +152,42 @@ private fun LumoraApp() {
                 }
             }
         ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding)) {
+            Column(
+                Modifier.fillMaxSize().padding(padding).pointerInput(selectedTab, selectedAlbumId) {
+                    if (selectedTab == "Albums" && selectedAlbumId == null) {
+                        val thresholdPx = 132.dp.toPx()
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val startY = down.position.y
+                            var maxPull = 0f
+                            var released = false
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Final)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                maxPull = maxOf(maxPull, change.position.y - startY)
+                                privateGestureArmed = maxPull >= thresholdPx
+                                if (!change.pressed) { released = true; break }
+                            } while (true)
+                            if (released && maxPull >= thresholdPx) {
+                                privateGestureArmed = false
+                                selectedAlbumId = null
+                                search = ""
+                                selectedTab = "Private"
+                            } else { privateGestureArmed = false }
+                        }
+                    }
+                }
+            ) {
+                if (privateGestureArmed) {
+                    Surface(Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp),
+                        color = Color(0xFF242735), shape = RoundedCornerShape(24.dp)) {
+                        Row(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color(0xFFC5A6FF))
+                            Spacer(Modifier.width(10.dp))
+                            Text("Release to open private folder", color = Color.White, fontSize = 13.sp)
+                        }
+                    }
+                }
                 Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 18.dp, top = 20.dp, bottom = 18.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
