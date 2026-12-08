@@ -34,12 +34,12 @@ import coil.compose.AsyncImage
 @Composable
 fun PhotoViewer(
     photos: List<GalleryPhoto>,
-    initialPhotoId: Long,
+    initialKey: String,
     onClose: () -> Unit
 ) {
     if (photos.isEmpty()) return
-    val initialPage = remember(photos, initialPhotoId) {
-        photos.indexOfFirst { it.id == initialPhotoId }.coerceAtLeast(0)
+    val initialPage = remember(photos, initialKey) {
+        photos.indexOfFirst { it.key == initialKey }.coerceAtLeast(0)
     }
     val pagerState = rememberPagerState(
         initialPage = initialPage,
@@ -59,11 +59,11 @@ fun PhotoViewer(
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
-                key = { page -> photos[page].id }
+                key = { page -> photos[page].key }
             ) { page ->
                 val photo = photos[page]
-                var scale by remember(photo.id) { mutableFloatStateOf(1f) }
-                var offset by remember(photo.id) { mutableStateOf(Offset.Zero) }
+                var scale by remember(photo.key) { mutableFloatStateOf(1f) }
+                var offset by remember(photo.key) { mutableStateOf(Offset.Zero) }
                 val transformState = rememberTransformableState { zoomChange, panChange, _ ->
                     scale = (scale * zoomChange).coerceIn(1f, 5f)
                     offset = if (scale > 1f) offset + panChange else Offset.Zero
@@ -81,7 +81,7 @@ fun PhotoViewer(
                             translationY = offset.y
                         }
                         .transformable(transformState, enabled = scale > 1f)
-                        .pointerInput(photo.id) {
+                        .pointerInput(photo.key) {
                             detectTapGestures(onDoubleTap = {
                                 if (scale > 1f) {
                                     scale = 1f
