@@ -2,6 +2,8 @@ package com.aman.lumora
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -27,6 +29,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -51,6 +54,9 @@ fun PhotoViewer(
     // Keep zoom state observable by the pager. A zoomed image owns horizontal drags;
     // the pager is only allowed to page when the current image is at its fit scale.
     val zoomScales = remember { mutableStateMapOf<String, Float>() }
+    val dismissOffset = remember { Animatable(0f) }
+    val gestureScope = rememberCoroutineScope()
+    val density = LocalDensity.current
 
     BackHandler(onBack = onClose)
     Dialog(
@@ -60,7 +66,14 @@ fun PhotoViewer(
             decorFitsSystemWindows = false
         )
     ) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(
+            Modifier.fillMaxSize()
+                .graphicsLayer {
+                    translationY = dismissOffset.value
+                    alpha = (1f - (kotlin.math.abs(dismissOffset.value) / size.height.coerceAtLeast(1f)) * 0.65f).coerceIn(0.25f, 1f)
+                }
+                .background(Color.Black)
+        ) {
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
@@ -94,18 +107,35 @@ fun PhotoViewer(
                                 detectVerticalDragGestures(
                                     onVerticalDrag = { change, dragAmount ->
                                         verticalDrag += dragAmount
-                                        change.consume()
+                                        val allowed = when (dragToCloseDirection) {
+                                            "up" -> verticalDrag <= 0f
+                                            "both" -> true
+                                            else -> verticalDrag >= 0f
+                                        }
+                                        if (allowed) {
+                                            gestureScope.launch { dismissOffset.snapTo(verticalDrag) }
+                                            change.consume()
+                                        }
                                     },
                                     onDragEnd = {
-                                        val threshold = 120.dp.toPx()
+                                        val threshold = with(density) { 120.dp.toPx() }
                                         val shouldClose = when (dragToCloseDirection) {
                                             "up" -> verticalDrag <= -threshold
                                             "both" -> kotlin.math.abs(verticalDrag) >= threshold
                                             else -> verticalDrag >= threshold
                                         }
-                                        if (shouldClose) onClose()
+                                        gestureScope.launch {
+                                            if (shouldClose) {
+                                                val target = if (verticalDrag < 0f) -size.height.toFloat() else size.height.toFloat()
+                                                dismissOffset.animateTo(target, tween(180))
+                                                onClose()
+                                            } else dismissOffset.animateTo(0f, tween(220))
+                                        }
                                     },
-                                    onDragCancel = { verticalDrag = 0f }
+                                    onDragCancel = {
+                                        verticalDrag = 0f
+                                        gestureScope.launch { dismissOffset.animateTo(0f, tween(180)) }
+                                    }
                                 )
                             }
                         }
