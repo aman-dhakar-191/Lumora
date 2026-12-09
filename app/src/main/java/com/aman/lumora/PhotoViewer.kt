@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
@@ -35,6 +36,7 @@ import coil.compose.AsyncImage
 fun PhotoViewer(
     photos: List<GalleryPhoto>,
     initialKey: String,
+    dragToCloseDirection: String = "down",
     onClose: () -> Unit
 ) {
     if (photos.isEmpty()) return
@@ -86,6 +88,27 @@ fun PhotoViewer(
                             translationY = offset.y
                         }
                         .transformable(transformState, enabled = scale > 1f)
+                        .pointerInput(photo.key, scale, dragToCloseDirection) {
+                            if (scale <= 1.001f && dragToCloseDirection != "off") {
+                                var verticalDrag = 0f
+                                detectVerticalDragGestures(
+                                    onVerticalDrag = { change, dragAmount ->
+                                        verticalDrag += dragAmount
+                                        change.consume()
+                                    },
+                                    onDragEnd = {
+                                        val threshold = 120.dp.toPx()
+                                        val shouldClose = when (dragToCloseDirection) {
+                                            "up" -> verticalDrag <= -threshold
+                                            "both" -> kotlin.math.abs(verticalDrag) >= threshold
+                                            else -> verticalDrag >= threshold
+                                        }
+                                        if (shouldClose) onClose()
+                                    },
+                                    onDragCancel = { verticalDrag = 0f }
+                                )
+                            }
+                        }
                         .pointerInput(photo.key) {
                             detectTapGestures(onDoubleTap = {
                                 if (scale > 1f) {
