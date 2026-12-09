@@ -46,6 +46,9 @@ fun PhotoViewer(
         pageCount = { photos.size }
     )
     val context = LocalContext.current
+    // Keep zoom state observable by the pager. A zoomed image owns horizontal drags;
+    // the pager is only allowed to page when the current image is at its fit scale.
+    val zoomScales = remember { mutableStateMapOf<String, Float>() }
 
     BackHandler(onBack = onClose)
     Dialog(
@@ -59,6 +62,7 @@ fun PhotoViewer(
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
+                userScrollEnabled = (zoomScales[photos[pagerState.currentPage].key] ?: 1f) <= 1.001f,
                 key = { page -> photos[page].key }
             ) { page ->
                 val photo = photos[page]
@@ -66,6 +70,7 @@ fun PhotoViewer(
                 var offset by remember(photo.key) { mutableStateOf(Offset.Zero) }
                 val transformState = rememberTransformableState { zoomChange, panChange, _ ->
                     scale = (scale * zoomChange).coerceIn(1f, 5f)
+                    zoomScales[photo.key] = scale
                     offset = if (scale > 1f) offset + panChange else Offset.Zero
                 }
                 AsyncImage(
@@ -85,9 +90,11 @@ fun PhotoViewer(
                             detectTapGestures(onDoubleTap = {
                                 if (scale > 1f) {
                                     scale = 1f
+                                    zoomScales[photo.key] = 1f
                                     offset = Offset.Zero
                                 } else {
                                     scale = 2.5f
+                                    zoomScales[photo.key] = 2.5f
                                 }
                             })
                         }
