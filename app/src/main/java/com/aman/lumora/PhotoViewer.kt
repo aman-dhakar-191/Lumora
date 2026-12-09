@@ -21,7 +21,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -82,11 +81,21 @@ fun PhotoViewer(
             ) { page ->
                 val photo = photos[page]
                 var scale by remember(photo.key) { mutableFloatStateOf(1f) }
-                var offset by remember(photo.key) { mutableStateOf(Offset.Zero) }
+                // Primitive state keeps pan updates cheap; graphicsLayer observes these
+                // values directly, avoiding a full composable recomposition per pointer move.
+                var offsetX by remember(photo.key) { mutableFloatStateOf(0f) }
+                var offsetY by remember(photo.key) { mutableFloatStateOf(0f) }
                 val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-                    scale = (scale * zoomChange).coerceIn(1f, 5f)
-                    zoomScales[photo.key] = scale
-                    offset = if (scale > 1f) offset + panChange else Offset.Zero
+                    val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
+                    scale = nextScale
+                    zoomScales[photo.key] = nextScale
+                    if (nextScale > 1f) {
+                        offsetX += panChange.x
+                        offsetY += panChange.y
+                    } else {
+                        offsetX = 0f
+                        offsetY = 0f
+                    }
                 }
                 AsyncImage(
                     model = photo.uri,
@@ -97,8 +106,8 @@ fun PhotoViewer(
                         .graphicsLayer {
                             scaleX = scale
                             scaleY = scale
-                            translationX = offset.x
-                            translationY = offset.y
+                            translationX = offsetX
+                            translationY = offsetY
                         }
                         .transformable(transformState, enabled = scale > 1f)
                         .pointerInput(photo.key, scale, dragToCloseDirection) {
@@ -144,7 +153,8 @@ fun PhotoViewer(
                                 if (scale > 1f) {
                                     scale = 1f
                                     zoomScales[photo.key] = 1f
-                                    offset = Offset.Zero
+                                    offsetX = 0f
+                                    offsetY = 0f
                                 } else {
                                     scale = 2.5f
                                     zoomScales[photo.key] = 2.5f
