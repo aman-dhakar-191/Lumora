@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
@@ -35,6 +36,7 @@ import coil.compose.AsyncImage
 fun PhotoViewer(
     photos: List<GalleryPhoto>,
     initialKey: String,
+    dragToCloseDirection: String = "down",
     onClose: () -> Unit
 ) {
     if (photos.isEmpty()) return
@@ -46,6 +48,9 @@ fun PhotoViewer(
         pageCount = { photos.size }
     )
     val context = LocalContext.current
+    // Keep zoom state observable by the pager. A zoomed image owns horizontal drags;
+    // the pager is only allowed to page when the current image is at its fit scale.
+    val zoomScales = remember { mutableStateMapOf<String, Float>() }
 
     BackHandler(onBack = onClose)
     Dialog(
@@ -59,6 +64,7 @@ fun PhotoViewer(
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
+                userScrollEnabled = (zoomScales[photos[pagerState.currentPage].key] ?: 1f) <= 1.001f,
                 key = { page -> photos[page].key }
             ) { page ->
                 val photo = photos[page]
@@ -66,6 +72,7 @@ fun PhotoViewer(
                 var offset by remember(photo.key) { mutableStateOf(Offset.Zero) }
                 val transformState = rememberTransformableState { zoomChange, panChange, _ ->
                     scale = (scale * zoomChange).coerceIn(1f, 5f)
+                    zoomScales[photo.key] = scale
                     offset = if (scale > 1f) offset + panChange else Offset.Zero
                 }
                 AsyncImage(
@@ -81,13 +88,36 @@ fun PhotoViewer(
                             translationY = offset.y
                         }
                         .transformable(transformState, enabled = scale > 1f)
+                        .pointerInput(photo.key, scale, dragToCloseDirection) {
+                            if (scale <= 1.001f && dragToCloseDirection != "off") {
+                                var verticalDrag = 0f
+                                detectVerticalDragGestures(
+                                    onVerticalDrag = { change, dragAmount ->
+                                        verticalDrag += dragAmount
+                                        change.consume()
+                                    },
+                                    onDragEnd = {
+                                        val threshold = 120.dp.toPx()
+                                        val shouldClose = when (dragToCloseDirection) {
+                                            "up" -> verticalDrag <= -threshold
+                                            "both" -> kotlin.math.abs(verticalDrag) >= threshold
+                                            else -> verticalDrag >= threshold
+                                        }
+                                        if (shouldClose) onClose()
+                                    },
+                                    onDragCancel = { verticalDrag = 0f }
+                                )
+                            }
+                        }
                         .pointerInput(photo.key) {
                             detectTapGestures(onDoubleTap = {
                                 if (scale > 1f) {
                                     scale = 1f
+                                    zoomScales[photo.key] = 1f
                                     offset = Offset.Zero
                                 } else {
                                     scale = 2.5f
+                                    zoomScales[photo.key] = 2.5f
                                 }
                             })
                         }

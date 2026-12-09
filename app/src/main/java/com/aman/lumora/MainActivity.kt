@@ -108,6 +108,7 @@ private fun LumoraApp() {
     val settings = remember { context.getSharedPreferences("lumora_settings", android.content.Context.MODE_PRIVATE) }
     var homeAlbumMode by remember { mutableStateOf(settings.getString("home_album_mode", "all") ?: "all") }
     var homeAlbumId by remember { mutableStateOf(settings.getString("home_album_id", "") ?: "") }
+    var photoDismissDirection by remember { mutableStateOf(settings.getString("photo_dismiss_direction", "down") ?: "down") }
     val preferences = remember { context.getSharedPreferences("lumora_album_preferences", android.content.Context.MODE_PRIVATE) }
     val pinned = remember {
         mutableStateListOf<String>().apply {
@@ -300,6 +301,8 @@ private fun LumoraApp() {
                     albums = visibleDeviceAlbums,
                     homeAlbumMode = homeAlbumMode,
                     homeAlbumId = homeAlbumId,
+                    photoDismissDirection = photoDismissDirection,
+                    onPhotoDismissDirectionChange = { photoDismissDirection = it; settings.edit().putString("photo_dismiss_direction", it).apply() },
                     lumoraOnly = lib.lumoraOnly,
                     onModeChange = { homeAlbumMode = it; settings.edit().putString("home_album_mode", it).apply() },
                     onAlbumChange = { homeAlbumId = it; settings.edit().putString("home_album_id", it).apply() },
@@ -361,7 +364,7 @@ private fun LumoraApp() {
         }
     }
 
-    viewer?.let { (list, key) -> PhotoViewer(list, key, onClose = { viewer = null }) }
+    viewer?.let { (list, key) -> PhotoViewer(list, key, dragToCloseDirection = photoDismissDirection, onClose = { viewer = null }) }
 
     lumoraOnlyCandidate?.let { album ->
         AlertDialog(
@@ -800,6 +803,8 @@ private fun SettingsScreen(
     albums: List<AlbumSummary>,
     homeAlbumMode: String,
     homeAlbumId: String,
+    photoDismissDirection: String,
+    onPhotoDismissDirectionChange: (String) -> Unit,
     lumoraOnly: List<Library.LumoraOnlyFolder>,
     onModeChange: (String) -> Unit,
     onAlbumChange: (String) -> Unit,
@@ -817,6 +822,12 @@ private fun SettingsScreen(
                 SettingsChoice(album.name, "${album.photos.size} photos", homeAlbumId == id, inset = true) { onAlbumChange(id) }
             }
         }
+        item { SectionLabel("Photo viewer", Modifier.padding(top = 12.dp)) }
+        item { SectionLabel("Swipe vertically to close", Modifier.padding(top = 2.dp)) }
+        item { SettingsChoice("Swipe down", "Drag the photo downward to close", photoDismissDirection == "down") { onPhotoDismissDirectionChange("down") } }
+        item { SettingsChoice("Swipe up", "Drag the photo upward to close", photoDismissDirection == "up") { onPhotoDismissDirectionChange("up") } }
+        item { SettingsChoice("Swipe either way", "Drag up or down to close", photoDismissDirection == "both") { onPhotoDismissDirectionChange("both") } }
+        item { SettingsChoice("Disabled", "Vertical dragging won't close the photo", photoDismissDirection == "off") { onPhotoDismissDirectionChange("off") } }
         item { SectionLabel("Lumora-only folders", Modifier.padding(top = 12.dp)) }
         if (lumoraOnly.isEmpty()) {
             item {
