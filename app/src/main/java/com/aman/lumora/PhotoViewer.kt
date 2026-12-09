@@ -2,6 +2,8 @@ package com.aman.lumora
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -19,7 +21,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -27,10 +28,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
 
 @Composable
 fun PhotoViewer(
@@ -51,6 +54,9 @@ fun PhotoViewer(
     // Keep zoom state observable by the pager. A zoomed image owns horizontal drags;
     // the pager is only allowed to page when the current image is at its fit scale.
     val zoomScales = remember { mutableStateMapOf<String, Float>() }
+    val dismissOffset = remember { Animatable(0f) }
+    val gestureScope = rememberCoroutineScope()
+    val density = LocalDensity.current
 
     BackHandler(onBack = onClose)
     Dialog(
@@ -60,7 +66,14 @@ fun PhotoViewer(
             decorFitsSystemWindows = false
         )
     ) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(
+            Modifier.fillMaxSize()
+                .graphicsLayer {
+                    translationY = dismissOffset.value
+                    alpha = (1f - (kotlin.math.abs(dismissOffset.value) / size.height.coerceAtLeast(1f)) * 0.65f).coerceIn(0.25f, 1f)
+                }
+                .background(Color.Black)
+        ) {
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
@@ -69,11 +82,21 @@ fun PhotoViewer(
             ) { page ->
                 val photo = photos[page]
                 var scale by remember(photo.key) { mutableFloatStateOf(1f) }
-                var offset by remember(photo.key) { mutableStateOf(Offset.Zero) }
+                // Primitive state keeps pan updates cheap; graphicsLayer observes these
+                // values directly, avoiding a full composable recomposition per pointer move.
+                var offsetX by remember(photo.key) { mutableFloatStateOf(0f) }
+                var offsetY by remember(photo.key) { mutableFloatStateOf(0f) }
                 val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-                    scale = (scale * zoomChange).coerceIn(1f, 5f)
-                    zoomScales[photo.key] = scale
-                    offset = if (scale > 1f) offset + panChange else Offset.Zero
+                    val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
+                    scale = nextScale
+                    zoomScales[photo.key] = nextScale
+                    if (nextScale > 1f) {
+                        offsetX += panChange.x
+                        offsetY += panChange.y
+                    } else {
+                        offsetX = 0f
+                        offsetY = 0f
+                    }
                 }
                 AsyncImage(
                     model = photo.uri,
@@ -84,8 +107,8 @@ fun PhotoViewer(
                         .graphicsLayer {
                             scaleX = scale
                             scaleY = scale
-                            translationX = offset.x
-                            translationY = offset.y
+                            translationX = offsetX
+                            translationY = offsetY
                         }
                         .transformable(transformState, enabled = scale > 1f)
                         .pointerInput(photo.key, scale, dragToCloseDirection) {
@@ -94,18 +117,35 @@ fun PhotoViewer(
                                 detectVerticalDragGestures(
                                     onVerticalDrag = { change, dragAmount ->
                                         verticalDrag += dragAmount
-                                        change.consume()
+                                        val allowed = when (dragToCloseDirection) {
+                                            "up" -> verticalDrag <= 0f
+                                            "both" -> true
+                                            else -> verticalDrag >= 0f
+                                        }
+                                        if (allowed) {
+                                            gestureScope.launch { dismissOffset.snapTo(verticalDrag) }
+                                            change.consume()
+                                        }
                                     },
                                     onDragEnd = {
-                                        val threshold = 120.dp.toPx()
+                                        val threshold = with(density) { 120.dp.toPx() }
                                         val shouldClose = when (dragToCloseDirection) {
                                             "up" -> verticalDrag <= -threshold
                                             "both" -> kotlin.math.abs(verticalDrag) >= threshold
                                             else -> verticalDrag >= threshold
                                         }
-                                        if (shouldClose) onClose()
+                                        gestureScope.launch {
+                                            if (shouldClose) {
+                                                val target = if (verticalDrag < 0f) -size.height.toFloat() else size.height.toFloat()
+                                                dismissOffset.animateTo(target, tween(180))
+                                                onClose()
+                                            } else dismissOffset.animateTo(0f, tween(220))
+                                        }
                                     },
-                                    onDragCancel = { verticalDrag = 0f }
+                                    onDragCancel = {
+                                        verticalDrag = 0f
+                                        gestureScope.launch { dismissOffset.animateTo(0f, tween(180)) }
+                                    }
                                 )
                             }
                         }
@@ -114,7 +154,8 @@ fun PhotoViewer(
                                 if (scale > 1f) {
                                     scale = 1f
                                     zoomScales[photo.key] = 1f
-                                    offset = Offset.Zero
+                                    offsetX = 0f
+                                    offsetY = 0f
                                 } else {
                                     scale = 2.5f
                                     zoomScales[photo.key] = 2.5f

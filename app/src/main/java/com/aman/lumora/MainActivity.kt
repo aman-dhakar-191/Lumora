@@ -810,6 +810,8 @@ private fun SettingsScreen(
     onAlbumChange: (String) -> Unit,
     onShowEverywhere: (Library.LumoraOnlyFolder) -> Unit
 ) {
+    var showAlbumPicker by remember { mutableStateOf(false) }
+    val selectedAlbum = albums.firstOrNull { it.key.removePrefix("device:") == homeAlbumId }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { SectionLabel("Photos tab shows") }
@@ -817,9 +819,35 @@ private fun SettingsScreen(
         item { SettingsChoice("Camera only", "Photos from the Camera album", homeAlbumMode == "camera") { onModeChange("camera") } }
         item { SettingsChoice("One album", "Pick an album below", homeAlbumMode == "album") { onModeChange("album") } }
         if (homeAlbumMode == "album") {
-            items(albums.filter { it.kind == AlbumSummary.Kind.Device }, key = { it.key }) { album ->
-                val id = album.key.removePrefix("device:")
-                SettingsChoice(album.name, "${album.photos.size} photos", homeAlbumId == id, inset = true) { onAlbumChange(id) }
+            item {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
+                        .clickable { showAlbumPicker = !showAlbumPicker }
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(selectedAlbum?.name ?: "No album selected", color = LumoraColors.TextPrimary,
+                            fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text(selectedAlbum?.let { "${it.photos.size} photos selected" } ?: "Choose the album shown in Photos",
+                            color = LumoraColors.TextSecondary, fontSize = 12.sp)
+                    }
+                    Text(if (showAlbumPicker) "Hide" else "Change", color = LumoraColors.Accent,
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(8.dp))
+                    Icon(if (showAlbumPicker) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (showAlbumPicker) "Hide albums" else "Show albums",
+                        tint = LumoraColors.TextSecondary)
+                }
+            }
+            if (showAlbumPicker) {
+                items(albums.filter { it.kind == AlbumSummary.Kind.Device }, key = { it.key }) { album ->
+                    val id = album.key.removePrefix("device:")
+                    SettingsChoice(album.name, "${album.photos.size} photos", homeAlbumId == id, inset = true) {
+                        onAlbumChange(id)
+                        showAlbumPicker = false
+                    }
+                }
             }
         }
         item { SectionLabel("Photo viewer", Modifier.padding(top = 12.dp)) }
