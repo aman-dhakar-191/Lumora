@@ -96,6 +96,106 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
         writeIndex(index)
     }
 
+    /**
+     * Encrypts a selected Lumora album without changing its source. The caller may choose
+     * Copy & Encrypt (leave originals) or Move & Encrypt (delete only after verification).
+     * Folder paths and filenames are retained in the encrypted album index.
+     */
+    @Synchronized
+    fun importGalleryAlbum(
+        albumName: String,
+        photos: List<GalleryPhoto>,
+        onProgress: (done: Int, total: Int, phase: String) -> Unit = { _, _, _ -> }
+    ): ImportResult {
+        require(photos.isNotEmpty()) { "This album has no media to encrypt" }
+        data class Pending(val photo: GalleryPhoto, val relative: String)
+        val pending = photos.distinctBy { it.key }.map { photo ->
+            val relative = photo.folderPath.trim('/').replace('\\\\', '/')
+            Pending(photo, relative)
+        }
+        val albumId = UUID.randomUUID().toString()
+        val albumDir = File(root, albumId).apply { mkdirs() }
+        val entries = JSONArray()
+        val verified = mutableListOf<VerifiedSource>()
+        try {
+            pending.forEachIndexed { i, entry ->
+                onProgress(i, pending.size, "Encrypting")
+                val photoId = UUID.randomUUID().toString()
+                val destination = File(albumDir, "$photoId.lumora")
+                val partial = File(albumDir, "$photoId.part")
+                val written = context.contentResolver.openInputStream(entry.photo.uri)?.use { input ->
+                    FileOutputStream(partial).use { out ->
+                        SecureMediaFormat.encrypt(input, out, wrapper).also { out.fd.sync() }
+                    }
+                } ?: error("Couldn't read ${entry.photo.name}")
+                check(partial.renameTo(destination)) { "Couldn't save ${entry.photo.name}" }
+                onProgress(i, pending.size, "Verifying")
+                val (plainLength, hash) = SecureMediaFormat.sha256Of(destination, wrapper)
+                check(plainLength == written.plainLength && hash == written.sha256) {
+                    "${entry.photo.name} didn't verify after encryption"
+                }
+                entries.put(JSONObject()
+                    .put("id", photoId)
+                    .put("name", entry.photo.name)
+                    .put("relativePath", entry.relative)
+                    .put("storedName", "$albumId/${destination.name}")
+                    .put("size", written.plainLength)
+                    .put("sha256", written.sha256))
+                verified += VerifiedSource(entry.photo.uri, entry.photo.name, written.plainLength,
+                    entry.photo.dateSeconds, photoId, written.sha256)
+            }
+            onProgress(pending.size, pending.size, "Saving")
+            val importedAt = System.currentTimeMillis()
+            val index = readIndex()
+            val albums = index.optJSONArray("albums") ?: JSONArray()
+            albums.put(JSONObject().put("id", albumId).put("name", albumName).put("importedAt", importedAt).put("photos", entries))
+            index.put("albums", albums)
+            writeIndex(index)
+            val saved = items(albumId)
+            check(saved.size == verified.size) { "The encrypted album didn't save correctly" }
+            val album = Album(albumId, albumName, saved.size, saved.count { it.isVideo }, importedAt)
+            return ImportResult(album, verified, albumName, Uri.EMPTY)
+        } catch (error: Throwable) {
+            albumDir.deleteRecursively()
+            throw error
+        }
+    }
+
+    /**
+     * Move mode: re-hash each original immediately before deletion and compare it with the
+     * verified encrypted copy. Android/provider deletion restrictions are treated as "kept";
+     * no original is removed unless the encrypted copy and source bytes both match.
+     */
+    fun deleteVerifiedGallerySources(result: ImportResult, onProgress: (Int, Int) -> Unit = { _, _ -> }): DeleteResult {
+        val stored = items(result.album.id).associateBy { it.id }
+        var deleted = 0
+        var kept = 0
+        result.verifiedSources.forEachIndexed { index, source ->
+            onProgress(index, result.verifiedSources.size)
+            val removed = try {
+                val encrypted = stored[source.itemId]
+                val encryptedMatches = encrypted != null &&
+                    SecureMediaFormat.sha256Of(encrypted.file, wrapper) == (source.length to source.sha256)
+                val sourceHash = context.contentResolver.openInputStream(source.uri)?.use { input ->
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        digest.update(buffer, 0, count)
+                    }
+                    digest.digest().joinToString("") { "%02x".format(it) }
+                }
+                encryptedMatches && sourceHash == source.sha256 &&
+                    context.contentResolver.delete(source.uri, null, null) > 0
+            } catch (_: Exception) {
+                false
+            }
+            if (removed) deleted++ else kept++
+        }
+        return DeleteResult(deleted, kept, false)
+    }
+
     // ---- Import, verification and Move & Encrypt ---------------------------------------------
 
     /**
