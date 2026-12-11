@@ -110,7 +110,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
         require(photos.isNotEmpty()) { "This album has no media to encrypt" }
         data class Pending(val photo: GalleryPhoto, val relative: String)
         val pending = photos.distinctBy { it.key }.map { photo ->
-            val relative = photo.folderPath.trim('/').replace('\\\\', '/')
+            val relative = photo.folderPath.trim('/').replace('\\', '/')
             Pending(photo, relative)
         }
         val albumId = UUID.randomUUID().toString()
