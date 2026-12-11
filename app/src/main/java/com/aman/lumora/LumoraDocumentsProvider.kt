@@ -29,7 +29,7 @@ class LumoraDocumentsProvider : DocumentsProvider() {
             DocumentsContract.Root.COLUMN_FLAGS,
             DocumentsContract.Root.COLUMN_TITLE,
             DocumentsContract.Root.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Root.COLUMN_MIME_TYPE,
+            DocumentsContract.Root.COLUMN_MIME_TYPES,
             DocumentsContract.Root.COLUMN_ICON,
             DocumentsContract.Root.COLUMN_SUMMARY
         )
@@ -61,7 +61,7 @@ class LumoraDocumentsProvider : DocumentsProvider() {
                 add(DocumentsContract.Root.COLUMN_FLAGS, DocumentsContract.Root.FLAG_LOCAL_ONLY)
                 add(DocumentsContract.Root.COLUMN_TITLE, "Lumora")
                 add(DocumentsContract.Root.COLUMN_DOCUMENT_ID, ROOT_DOC)
-                add(DocumentsContract.Root.COLUMN_MIME_TYPE, DocumentsContract.Document.MIME_TYPE_DIR)
+                add(DocumentsContract.Root.COLUMN_MIME_TYPES, arrayOf("image/*", "video/*"))
                 add(DocumentsContract.Root.COLUMN_ICON, R.mipmap.ic_launcher)
                 add(DocumentsContract.Root.COLUMN_SUMMARY, "Photos and videos from your Lumora gallery")
             }
