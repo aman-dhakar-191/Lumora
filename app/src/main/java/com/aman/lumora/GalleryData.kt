@@ -23,7 +23,9 @@ data class GalleryPhoto(
     val dateSeconds: Long,
     val albumKey: String,
     val albumName: String,
-    val folderPath: String
+    val folderPath: String,
+    val isVideo: Boolean = false,
+    val mimeType: String = "image/*"
 )
 
 /** An album as the Albums tab shows it: a device folder, a Lumora-only folder or a Lumora album. */
@@ -42,8 +44,12 @@ data class AlbumSummary(
 data class Library(
     val albums: List<LumoraAlbum> = emptyList(),
     val hidden: Set<String> = emptySet(),
-    val lumoraOnly: List<LumoraOnlyFolder> = emptyList()
+    val lumoraOnly: List<LumoraOnlyFolder> = emptyList(),
+    val pickedMedia: List<PickedMedia> = emptyList()
 ) {
+    data class PickedMedia(val uri: String, val name: String, val mimeType: String, val dateSeconds: Long) {
+        val key get() = "picked:$uri"
+    }
     data class LumoraAlbum(val id: String, val name: String, val createdAt: Long, val items: List<String>) {
         val key get() = "lumora:$id"
     }
@@ -85,6 +91,9 @@ class LibraryStore(context: Context, private val wrapper: KeyWrapper = KeystoreK
                 hidden = json.optJSONArray("hidden").strings().toSet(),
                 lumoraOnly = json.optJSONArray("lumoraOnly").objects().map { f ->
                     Library.LumoraOnlyFolder(f.getString("treeUri"), f.getString("name"), f.optString("folderPath"))
+                },
+                pickedMedia = json.optJSONArray("pickedMedia").objects().map { p ->
+                    Library.PickedMedia(p.getString("uri"), p.getString("name"), p.getString("mimeType"), p.optLong("dateSeconds"))
                 }
             )
         } catch (_: Exception) {
@@ -107,6 +116,11 @@ class LibraryStore(context: Context, private val wrapper: KeyWrapper = KeystoreK
             .put("lumoraOnly", JSONArray().apply {
                 library.lumoraOnly.forEach { put(JSONObject().put("treeUri", it.treeUri).put("name", it.name).put("folderPath", it.folderPath)) }
             })
+            .put("pickedMedia", JSONArray().apply {
+                library.pickedMedia.forEach { p ->
+                    put(JSONObject().put("uri", p.uri).put("name", p.name).put("mimeType", p.mimeType).put("dateSeconds", p.dateSeconds))
+                }
+            })
         val temp = File(file.parentFile, "library.lmr.tmp")
         temp.writeBytes(SecureMediaFormat.encryptBytes(json.toString().toByteArray(Charsets.UTF_8), wrapper))
         if (!temp.renameTo(file)) {
@@ -116,45 +130,73 @@ class LibraryStore(context: Context, private val wrapper: KeyWrapper = KeystoreK
     }
 }
 
-/** Reads photos from MediaStore plus any Lumora-only folders (which MediaStore no longer lists). */
-fun loadPhotos(context: Context, lumoraOnly: List<Library.LumoraOnlyFolder>): List<GalleryPhoto> {
-    val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+/** Reads images and videos from MediaStore plus Lumora-only and Photo Picker media. */
+fun loadPhotos(
+    context: Context,
+    lumoraOnly: List<Library.LumoraOnlyFolder>,
+    pickedMedia: List<Library.PickedMedia> = emptyList()
+): List<GalleryPhoto> {
+    val collection = MediaStore.Files.getContentUri("external")
     val usePath = Build.VERSION.SDK_INT >= 29
     @Suppress("DEPRECATION")
-    val pathColumn = if (usePath) MediaStore.Images.Media.RELATIVE_PATH else MediaStore.Images.Media.DATA
-    val projection = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME,
-        MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.DATE_TAKEN, MediaStore.Images.Media.BUCKET_ID,
-        MediaStore.Images.Media.BUCKET_DISPLAY_NAME, pathColumn)
+    val pathColumn = if (usePath) MediaStore.MediaColumns.RELATIVE_PATH else MediaStore.MediaColumns.DATA
+    val projection = arrayOf(
+        MediaStore.Files.FileColumns._ID,
+        MediaStore.MediaColumns.DISPLAY_NAME,
+        MediaStore.MediaColumns.DATE_ADDED,
+        MediaStore.Images.ImageColumns.DATE_TAKEN,
+        MediaStore.Images.ImageColumns.BUCKET_ID,
+        MediaStore.Images.ImageColumns.BUCKET_DISPLAY_NAME,
+        MediaStore.Files.FileColumns.MEDIA_TYPE,
+        MediaStore.MediaColumns.MIME_TYPE,
+        pathColumn
+    )
+    val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"
+    val selectionArgs = arrayOf(
+        MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
+        MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
+    )
     val hiddenPaths = lumoraOnly.map { normalizeFolder(it.folderPath) }.toSet()
     val result = mutableListOf<GalleryPhoto>()
-    context.contentResolver.query(collection, projection, null, null, "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { cursor ->
-        val id = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-        val name = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-        val added = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
-        val taken = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
-        val bucketId = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_ID)
-        val bucketName = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+    context.contentResolver.query(collection, projection, selection, selectionArgs,
+        "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { cursor ->
+        val id = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+        val name = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+        val added = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+        val taken = cursor.getColumnIndexOrThrow(MediaStore.Images.ImageColumns.DATE_TAKEN)
+        val bucketId = cursor.getColumnIndexOrThrow(MediaStore.Images.ImageColumns.BUCKET_ID)
+        val bucketName = cursor.getColumnIndexOrThrow(MediaStore.Images.ImageColumns.BUCKET_DISPLAY_NAME)
+        val mediaType = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
+        val mime = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
         val path = cursor.getColumnIndexOrThrow(pathColumn)
         while (cursor.moveToNext()) {
+            val isVideo = cursor.getInt(mediaType) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
             val rawPath = cursor.getString(path).orEmpty()
             val folder = normalizeFolder(if (usePath) rawPath else relativeFromAbsolute(File(rawPath).parent.orEmpty()))
-            // A Lumora-only folder can linger in MediaStore until Android rescans it; show it once.
             if (folder in hiddenPaths) continue
-            val photoId = cursor.getLong(id)
-            val takenMs = cursor.getLong(taken)
+            val mediaId = cursor.getLong(id)
+            val collectionUri = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val takenMs = if (isVideo) 0L else cursor.getLong(taken)
             result += GalleryPhoto(
-                key = "ms:$photoId",
-                uri = ContentUris.withAppendedId(collection, photoId),
-                name = cursor.getString(name) ?: "Photo",
+                key = "ms:$mediaId",
+                uri = ContentUris.withAppendedId(collectionUri, mediaId),
+                name = cursor.getString(name) ?: if (isVideo) "Video" else "Photo",
                 dateSeconds = if (takenMs > 0) takenMs / 1000 else cursor.getLong(added),
                 albumKey = "device:" + (cursor.getString(bucketId) ?: "unknown"),
                 albumName = cursor.getString(bucketName)?.ifBlank { null } ?: "Other",
-                folderPath = folder
+                folderPath = folder,
+                isVideo = isVideo,
+                mimeType = cursor.getString(mime) ?: if (isVideo) "video/*" else "image/*"
             )
         }
     }
     lumoraOnly.forEach { folder -> result += LumoraOnlyFolders.list(context, folder) }
-    return result.sortedByDescending { it.dateSeconds }
+    pickedMedia.forEach { picked ->
+        val uri = Uri.parse(picked.uri)
+        result += GalleryPhoto(picked.key, uri, picked.name, picked.dateSeconds,
+            "picked", "Picked", "Picked", picked.mimeType.startsWith("video/"), picked.mimeType)
+    }
+    return result.distinctBy { it.key }.sortedByDescending { it.dateSeconds }
 }
 
 private fun normalizeFolder(path: String) = path.trim('/').lowercase()
@@ -235,11 +277,11 @@ object LumoraOnlyFolders {
             context.contentResolver.query(children, projection, null, null, null)?.use { cursor ->
                 while (cursor.moveToNext()) {
                     val mime = cursor.getString(2).orEmpty()
-                    if (!mime.startsWith("image/")) continue
+                    if (!mime.startsWith("image/") && !mime.startsWith("video/")) continue
                     val documentId = cursor.getString(0)
                     val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
                     result += GalleryPhoto("doc:$uri", uri, cursor.getString(1) ?: "Photo", cursor.getLong(3) / 1000,
-                        folder.key, folder.name, normalizeFolder(folder.folderPath))
+                        folder.key, folder.name, normalizeFolder(folder.folderPath), mime.startsWith("video/"), mime)
                 }
             }
         } catch (_: Exception) {

@@ -4,6 +4,9 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -98,7 +101,29 @@ fun PhotoViewer(
                         offsetY = 0f
                     }
                 }
-                AsyncImage(
+                if (photo.isVideo) {
+                    var videoView by remember(photo.key) { mutableStateOf<VideoView?>(null) }
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { viewContext ->
+                            VideoView(viewContext).apply {
+                                videoView = this
+                                setVideoURI(photo.uri)
+                                setMediaController(MediaController(viewContext).also { it.setAnchorView(this) })
+                                setOnPreparedListener { start() }
+                            }
+                        },
+                        update = { view ->
+                            if (view.tag != photo.uri.toString()) {
+                                view.tag = photo.uri.toString()
+                                view.setVideoURI(photo.uri)
+                            }
+                        }
+                    )
+                    DisposableEffect(photo.key) {
+                        onDispose { videoView?.stopPlayback() }
+                    }
+                } else AsyncImage(
                     model = photo.uri,
                     contentDescription = photo.name,
                     contentScale = ContentScale.Fit,
@@ -181,7 +206,7 @@ fun PhotoViewer(
                 }
                 IconButton(onClick = {
                     val share = Intent(Intent.ACTION_SEND).apply {
-                        type = "image/*"
+                        type = photos[pagerState.currentPage].mimeType
                         putExtra(Intent.EXTRA_STREAM, photos[pagerState.currentPage].uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
