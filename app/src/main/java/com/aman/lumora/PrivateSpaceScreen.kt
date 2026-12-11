@@ -100,9 +100,15 @@ fun PrivateSpaceScreen(
     var availability by remember { mutableStateOf(PrivateSpaceLock.availability(context)) }
 
     DisposableEffect(activity) {
-        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // Keep screenshots enabled in debug builds so the entire app can be captured during
+        // development. Private Space remains protected in release builds.
+        if (!BuildConfig.DEBUG) {
+            activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         onDispose {
-            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            if (!BuildConfig.DEBUG) {
+                activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
             PrivateThumbnails.cache.evictAll()
             PrivateSpaceGuard.systemScreenOpen = false
             PrivateSpaceGuard.busy = false
