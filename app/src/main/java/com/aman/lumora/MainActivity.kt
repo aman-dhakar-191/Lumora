@@ -395,7 +395,7 @@ private fun LumoraApp() {
                             videoAccess = videoAccess,
                             onOpenAll = { mediaFilter = "All"; selected.clear() },
                             onOpenVideos = { selected.clear(); mediaFilter = "Videos" },
-                            onOpenAlbum = { openAlbumKey = it.key },
+                            onOpenAlbum = { openAlbumKey = it.key; tab = Tab.Albums },
                             onTogglePin = { album ->
                                 if (album.key in pinned) pinned.remove(album.key) else pinned.add(album.key)
                                 preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
