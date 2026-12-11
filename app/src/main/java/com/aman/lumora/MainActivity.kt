@@ -8,6 +8,7 @@ import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -83,8 +84,12 @@ private fun LumoraApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val libraryStore = remember { LibraryStore(context) }
-    val readPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
-    var hasAccess by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, readPermission) == PackageManager.PERMISSION_GRANTED) }
+    fun hasMediaAccess(): Boolean = if (Build.VERSION.SDK_INT >= 33) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
+            (Build.VERSION.SDK_INT >= 34 && ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED)
+    } else ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    var hasAccess by remember { mutableStateOf(hasMediaAccess()) }
     var photos by remember { mutableStateOf<List<GalleryPhoto>>(emptyList()) }
     var library by remember { mutableStateOf<Library?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -120,19 +125,52 @@ private fun LumoraApp() {
 
     val permissions = remember {
         when {
-            Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-            Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+            Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
             else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
     }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
-        hasAccess = grants.values.any { it } || ContextCompat.checkSelfPermission(context, readPermission) == PackageManager.PERMISSION_GRANTED
+        hasAccess = hasMediaAccess()
+    }
+
+    val mediaPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(100)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            uris.forEach { uri ->
+                try { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                catch (_: SecurityException) { }
+            }
+            scope.launch {
+                val imported = uris.map { uri ->
+                    val mime = context.contentResolver.getType(uri) ?: "image/*"
+                    var displayName = "Selected media"
+                    try {
+                        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) displayName = c.getString(0) ?: displayName
+                        }
+                    } catch (_: Exception) { }
+                    Library.PickedMedia(uri.toString(), displayName, mime, System.currentTimeMillis() / 1000)
+                }
+                val next = (library ?: withContext(Dispatchers.IO) { libraryStore.load() }).copy(
+                    pickedMedia = ((library?.pickedMedia ?: emptyList()) + imported).distinctBy { it.uri }
+                )
+                library = next
+                withContext(Dispatchers.IO) { libraryStore.save(next) }
+                photos = withContext(Dispatchers.IO) { loadPhotos(context, next.lumoraOnly, next.pickedMedia) }
+                selected.clear()
+                selected.addAll(imported.mapNotNull { item -> photos.firstOrNull { it.uri.toString() == item.uri }?.key })
+                showAddToAlbum = true
+                snackbar = "${imported.size} selected. Choose a Lumora album."
+            }
+        }
     }
 
     suspend fun refresh() {
         loading = true
         val loaded = library ?: withContext(Dispatchers.IO) { libraryStore.load() }.also { library = it }
-        photos = withContext(Dispatchers.IO) { loadPhotos(context, loaded.lumoraOnly) }
+        photos = withContext(Dispatchers.IO) { loadPhotos(context, loaded.lumoraOnly, loaded.pickedMedia) }
         loading = false
     }
     LaunchedEffect(hasAccess) { if (hasAccess) refresh() }
@@ -287,6 +325,8 @@ private fun LumoraApp() {
                     searchOpen = searchOpen,
                     search = search,
                     canSearch = hasAccess && tab != Tab.Settings && (tab == Tab.Photos || openAlbum != null),
+                    canPickMedia = hasAccess && tab == Tab.Photos && openAlbum == null,
+                    onPickMedia = { mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                     onSearchToggle = { searchOpen = !searchOpen; if (!searchOpen) search = "" },
                     onSearchChange = { search = it },
                     onBack = { openAlbumKey = null; search = ""; searchOpen = false },
@@ -443,6 +483,8 @@ private fun Header(
     searchOpen: Boolean,
     search: String,
     canSearch: Boolean,
+    canPickMedia: Boolean,
+    onPickMedia: () -> Unit,
     onSearchToggle: () -> Unit,
     onSearchChange: (String) -> Unit,
     onBack: () -> Unit,
@@ -469,13 +511,18 @@ private fun Header(
                 Text(
                     when {
                         tab == Tab.Settings -> "Make Lumora yours"
-                        album != null -> album.photos.size.let { "$it photo${if (it == 1) "" else "s"}" } +
+                        album != null -> album.photos.size.let { "$it item${if (it == 1) "" else "s"}" } +
                             if (album.kind == AlbumSummary.Kind.LumoraOnly) " · Lumora-only" else ""
                         loading && photoCount == 0 -> "Finding your photos…"
-                        else -> "$photoCount photos"
+                        else -> "$photoCount items"
                     },
                     color = LumoraColors.TextSecondary, fontSize = 13.sp
                 )
+            }
+            if (canPickMedia) {
+                IconButton(onClick = onPickMedia) {
+                    Icon(Icons.Rounded.AddPhotoAlternate, "Pick photos or videos", tint = LumoraColors.TextPrimary)
+                }
             }
             if (canSearch) {
                 IconButton(onClick = onSearchToggle) {
@@ -560,7 +607,7 @@ private fun AddToAlbumDialog(
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(album.name, color = LumoraColors.TextPrimary)
-                            Text("${album.items.size} photos", color = LumoraColors.TextMuted, fontSize = 12.sp)
+                            Text("${album.items.size} items", color = LumoraColors.TextMuted, fontSize = 12.sp)
                         }
                     }
                 }
@@ -607,6 +654,12 @@ private fun PhotoGrid(
                     .semantics { contentDescription = photo.name; this.selected = isSelected }) {
                     AsyncImage(photo.uri, null, Modifier.fillMaxSize().padding(if (isSelected) 8.dp else 0.dp)
                         .clip(RoundedCornerShape(if (isSelected) 10.dp else 6.dp)), contentScale = ContentScale.Crop)
+                    if (photo.isVideo) {
+                        Box(Modifier.align(Alignment.BottomEnd).padding(6.dp).size(25.dp).clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.62f)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.PlayArrow, "Video", tint = Color.White, modifier = Modifier.size(17.dp))
+                        }
+                    }
                     if (selected.isNotEmpty()) {
                         Box(Modifier.align(Alignment.TopStart).padding(6.dp).size(22.dp).clip(CircleShape)
                             .background(if (isSelected) LumoraColors.Accent else Color.Black.copy(alpha = 0.35f))
@@ -763,7 +816,11 @@ private fun AlbumRow(
                 }
             }
             Text(buildString {
-                append("${album.photos.size} photo${if (album.photos.size == 1) "" else "s"}")
+                val videos = album.photos.count { it.isVideo }
+                val images = album.photos.size - videos
+                append(if (videos == 0) "$images photo${if (images == 1) "" else "s"}"
+                    else if (images == 0) "$videos video${if (videos == 1) "" else "s"}"
+                    else "$images photos · $videos videos")
                 if (album.kind == AlbumSummary.Kind.LumoraOnly) append(" · Lumora-only")
             }, color = LumoraColors.TextSecondary, fontSize = 12.sp)
         }
