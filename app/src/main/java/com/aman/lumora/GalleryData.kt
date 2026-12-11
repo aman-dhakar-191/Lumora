@@ -151,11 +151,8 @@ fun loadPhotos(
         MediaStore.MediaColumns.MIME_TYPE,
         pathColumn
     )
-    val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"
-    val selectionArgs = arrayOf(
-        MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
-        MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
-    )
+    val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"
+    val selectionArgs = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString())
     val hiddenPaths = lumoraOnly.map { normalizeFolder(it.folderPath) }.toSet()
     val result = mutableListOf<GalleryPhoto>()
     context.contentResolver.query(collection, projection, selection, selectionArgs,
@@ -170,25 +167,61 @@ fun loadPhotos(
         val mime = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
         val path = cursor.getColumnIndexOrThrow(pathColumn)
         while (cursor.moveToNext()) {
-            val isVideo = cursor.getInt(mediaType) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
             val rawPath = cursor.getString(path).orEmpty()
             val folder = normalizeFolder(if (usePath) rawPath else relativeFromAbsolute(File(rawPath).parent.orEmpty()))
             if (folder in hiddenPaths) continue
             val mediaId = cursor.getLong(id)
-            val collectionUri = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            val takenMs = if (isVideo) 0L else cursor.getLong(taken)
+            val takenMs = cursor.getLong(taken)
             result += GalleryPhoto(
-                key = if (isVideo) "ms:video:$mediaId" else "ms:$mediaId",
-                uri = ContentUris.withAppendedId(collectionUri, mediaId),
-                name = cursor.getString(name) ?: if (isVideo) "Video" else "Photo",
+                key = "ms:$mediaId",
+                uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, mediaId),
+                name = cursor.getString(name) ?: "Photo",
                 dateSeconds = if (takenMs > 0) takenMs / 1000 else cursor.getLong(added),
                 albumKey = "device:" + (cursor.getString(bucketId) ?: "unknown"),
                 albumName = cursor.getString(bucketName)?.ifBlank { null } ?: "Other",
                 folderPath = folder,
-                isVideo = isVideo,
-                mimeType = cursor.getString(mime) ?: if (isVideo) "video/*" else "image/*"
+                isVideo = false,
+                mimeType = cursor.getString(mime) ?: "image/*"
             )
         }
+    }
+
+    // Read videos from the dedicated collection so READ_MEDIA_VIDEO is honored independently.
+    val videoProjection = arrayOf(
+        MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DATE_ADDED,
+        MediaStore.Video.Media.BUCKET_ID, MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
+        MediaStore.Video.Media.MIME_TYPE, pathColumn
+    )
+    try {
+        context.contentResolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, videoProjection, null, null,
+            "${MediaStore.Video.Media.DATE_ADDED} DESC")?.use { cursor ->
+            val id = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+            val name = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+            val added = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
+            val bucketId = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_ID)
+            val bucketName = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+            val mime = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.MIME_TYPE)
+            val path = cursor.getColumnIndexOrThrow(pathColumn)
+            while (cursor.moveToNext()) {
+                val rawPath = cursor.getString(path).orEmpty()
+                val folder = normalizeFolder(if (usePath) rawPath else relativeFromAbsolute(File(rawPath).parent.orEmpty()))
+                if (folder in hiddenPaths) continue
+                val mediaId = cursor.getLong(id)
+                result += GalleryPhoto(
+                    key = "ms:video:$mediaId",
+                    uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, mediaId),
+                    name = cursor.getString(name) ?: "Video",
+                    dateSeconds = cursor.getLong(added),
+                    albumKey = "device:" + (cursor.getString(bucketId) ?: "unknown"),
+                    albumName = cursor.getString(bucketName)?.ifBlank { null } ?: "Other",
+                    folderPath = folder,
+                    isVideo = true,
+                    mimeType = cursor.getString(mime) ?: "video/*"
+                )
+            }
+        }
+    } catch (_: SecurityException) {
+        // Keep image browsing available when Android has not granted video access.
     }
     lumoraOnly.forEach { folder -> result += LumoraOnlyFolders.list(context, folder) }
     pickedMedia.forEach { picked ->
