@@ -8,7 +8,6 @@ import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -150,39 +149,6 @@ private fun LumoraApp() {
     val videoPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         hasAccess = hasMediaAccess()
         videoAccess = hasVideoAccess()
-    }
-
-    val mediaPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(100)
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            uris.forEach { uri ->
-                try { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-                catch (_: SecurityException) { }
-            }
-            scope.launch {
-                val imported = uris.map { uri ->
-                    val mime = context.contentResolver.getType(uri) ?: "image/*"
-                    var displayName = "Selected media"
-                    try {
-                        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                            if (c.moveToFirst()) displayName = c.getString(0) ?: displayName
-                        }
-                    } catch (_: Exception) { }
-                    Library.PickedMedia(uri.toString(), displayName, mime, System.currentTimeMillis() / 1000)
-                }
-                val next = (library ?: withContext(Dispatchers.IO) { libraryStore.load() }).copy(
-                    pickedMedia = ((library?.pickedMedia ?: emptyList()) + imported).distinctBy { it.uri }
-                )
-                library = next
-                withContext(Dispatchers.IO) { libraryStore.save(next) }
-                photos = withContext(Dispatchers.IO) { loadPhotos(context, next.lumoraOnly, next.pickedMedia) }
-                selected.clear()
-                selected.addAll(imported.mapNotNull { item -> photos.firstOrNull { it.uri.toString() == item.uri }?.key })
-                showAddToAlbum = true
-                snackbar = "${imported.size} selected. Choose a Lumora album."
-            }
-        }
     }
 
     suspend fun refresh() {
@@ -353,8 +319,6 @@ private fun LumoraApp() {
                     searchOpen = searchOpen,
                     search = search,
                     canSearch = hasAccess && tab != Tab.Settings && (tab == Tab.Photos || openAlbum != null),
-                    canPickMedia = hasAccess && tab == Tab.Photos && openAlbum == null,
-                    onPickMedia = { mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                     onSearchToggle = { searchOpen = !searchOpen; if (!searchOpen) search = "" },
                     onSearchChange = { search = it },
                     onBack = { if (mediaFilter != "Home") mediaFilter = "Home" else openAlbumKey = null; search = ""; searchOpen = false },
@@ -651,8 +615,6 @@ private fun Header(
     searchOpen: Boolean,
     search: String,
     canSearch: Boolean,
-    canPickMedia: Boolean,
-    onPickMedia: () -> Unit,
     onSearchToggle: () -> Unit,
     onSearchChange: (String) -> Unit,
     onBack: () -> Unit,
@@ -690,11 +652,6 @@ private fun Header(
                     },
                     color = LumoraColors.TextSecondary, fontSize = 13.sp
                 )
-            }
-            if (canPickMedia) {
-                IconButton(onClick = onPickMedia) {
-                    Icon(Icons.Rounded.AddPhotoAlternate, "Pick photos or videos", tint = LumoraColors.TextPrimary)
-                }
             }
             if (canSearch) {
                 IconButton(onClick = onSearchToggle) {
@@ -909,6 +866,7 @@ private fun HomeAlbumCard(album: AlbumSummary, onOpen: () -> Unit, onTogglePin: 
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PhotoGrid(
     photos: List<GalleryPhoto>,
