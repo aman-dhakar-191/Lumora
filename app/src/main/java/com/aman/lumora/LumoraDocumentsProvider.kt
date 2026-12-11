@@ -177,7 +177,9 @@ class LumoraDocumentsProvider : DocumentsProvider() {
     private fun loadGallery(library: Library): List<GalleryPhoto> {
         val appContext = context ?: return emptyList()
         return try {
-            loadPhotos(appContext, library.lumoraOnly, library.pickedMedia)
+            // Lumora-only folders are intentionally excluded: their contract is that they
+            // stay out of other gallery apps and external media browsing.
+            loadPhotos(appContext, emptyList(), library.pickedMedia)
                 .distinctBy { it.key }
         } catch (_: SecurityException) {
             // No media permission: keep the Lumora provider visible, but don't expose inaccessible media.
@@ -192,9 +194,11 @@ class LumoraDocumentsProvider : DocumentsProvider() {
             AlbumEntry(DEVICE_PREFIX + encode(key), items.firstOrNull()?.albumName ?: "Album", items.map { it.key })
         }
         val byKey = media.associateBy { it.key }
-        val lumoraAlbums = library.albums.map { album ->
-            AlbumEntry(LUMORA_PREFIX + encode(album.id), album.name, album.items.filter { it in byKey })
-        }
+        val lumoraAlbums = library.albums
+            .filterNot { "lumora:${it.id}" in library.hidden }
+            .map { album ->
+                AlbumEntry(LUMORA_PREFIX + encode(album.id), album.name, album.items.filter { it in byKey })
+            }
         return (lumoraAlbums + deviceAlbums).sortedBy { it.name.lowercase() }
     }
 }
