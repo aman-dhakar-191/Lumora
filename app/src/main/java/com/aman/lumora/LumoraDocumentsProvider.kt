@@ -1,6 +1,5 @@
 package com.aman.lumora
 
-import android.content.ContentResolver
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
@@ -8,9 +7,6 @@ import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsProvider
-import android.provider.MediaStore
-import android.provider.OpenableColumns
-import android.webkit.MimeTypeMap
 import java.util.Base64
 
 /**
@@ -90,7 +86,7 @@ class LumoraDocumentsProvider : DocumentsProvider() {
                 val key = decode(documentId.removePrefix(MEDIA_PREFIX))
                 val photo = media.firstOrNull { it.key == key }
                     ?: throw java.io.FileNotFoundException("Media not found")
-                mediaRow(documentId, photo.name, photo.mimeType, photo.dateSeconds, photo.uri)
+                mediaRow(documentId, photo.name, photo.mimeType, photo.dateSeconds)
             }
             else -> throw java.io.FileNotFoundException("Unknown document")
         }
@@ -111,14 +107,14 @@ class LumoraDocumentsProvider : DocumentsProvider() {
                 directory(ALL_DOC, "All photos and videos"),
                 directory(ALBUMS_DOC, "Albums")
             )
-            parentDocumentId == ALL_DOC -> media.map { mediaRow(mediaId(it.key), it.name, it.mimeType, it.dateSeconds, it.uri) }
+            parentDocumentId == ALL_DOC -> media.map { mediaRow(mediaId(it.key), it.name, it.mimeType, it.dateSeconds) }
             parentDocumentId == ALBUMS_DOC -> albums.map { directory(it.id, it.name) }
             parentDocumentId.startsWith(DEVICE_PREFIX) || parentDocumentId.startsWith(LUMORA_PREFIX) -> {
                 val album = albums.firstOrNull { it.id == parentDocumentId }
                     ?: throw java.io.FileNotFoundException("Album not found")
                 val keys = album.mediaKeys.toSet()
                 media.filter { it.key in keys }
-                    .map { mediaRow(mediaId(it.key), it.name, it.mimeType, it.dateSeconds, it.uri) }
+                    .map { mediaRow(mediaId(it.key), it.name, it.mimeType, it.dateSeconds) }
             }
             else -> throw java.io.FileNotFoundException("Not a directory")
         }
@@ -152,26 +148,22 @@ class LumoraDocumentsProvider : DocumentsProvider() {
     private fun directory(id: String, name: String) =
         DocRow(id, name, DocumentsContract.Document.MIME_TYPE_DIR)
 
-    private fun mediaRow(id: String, name: String, mime: String, dateSeconds: Long, uri: Uri): DocRow {
-        val size = try {
-            context?.contentResolver?.openAssetFileDescriptor(uri, "r")?.use { it.length }.takeIf { it != null && it >= 0 }
-        } catch (_: Exception) { null }
-        return DocRow(id, name, mime.ifBlank { "application/octet-stream" },
-            modified = dateSeconds * 1000L, size = size)
-    }
+    private fun mediaRow(id: String, name: String, mime: String, dateSeconds: Long): DocRow =
+        DocRow(id, name, mime.ifBlank { "application/octet-stream" }, modified = dateSeconds * 1000L)
 
     private fun addDocumentRow(cursor: MatrixCursor, row: DocRow, columns: Array<out String>) {
-        val values = MatrixCursor.RowBuilder(cursor, columns.size)
-        columns.forEach { column ->
-            values.add(when (column) {
-                DocumentsContract.Document.COLUMN_DOCUMENT_ID -> row.id
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME -> row.name
-                DocumentsContract.Document.COLUMN_MIME_TYPE -> row.mime
-                DocumentsContract.Document.COLUMN_FLAGS -> row.flags
-                DocumentsContract.Document.COLUMN_LAST_MODIFIED -> row.modified
-                DocumentsContract.Document.COLUMN_SIZE -> row.size
-                else -> null
-            })
+        cursor.newRow().apply {
+            columns.forEach { column ->
+                add(when (column) {
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID -> row.id
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME -> row.name
+                    DocumentsContract.Document.COLUMN_MIME_TYPE -> row.mime
+                    DocumentsContract.Document.COLUMN_FLAGS -> row.flags
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED -> row.modified
+                    DocumentsContract.Document.COLUMN_SIZE -> row.size
+                    else -> null
+                })
+            }
         }
     }
 
