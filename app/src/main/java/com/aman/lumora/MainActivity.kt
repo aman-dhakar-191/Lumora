@@ -162,7 +162,7 @@ private fun LumoraApp() {
                 selected.clear()
                 selected.addAll(imported.mapNotNull { item -> photos.firstOrNull { it.uri.toString() == item.uri }?.key })
                 showAddToAlbum = true
-                toast("${imported.size} selected. Choose a Lumora album.")
+                snackbar = "${imported.size} selected. Choose a Lumora album."
             }
         }
     }
