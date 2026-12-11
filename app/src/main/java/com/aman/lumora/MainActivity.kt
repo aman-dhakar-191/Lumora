@@ -870,7 +870,7 @@ private fun AlbumsScreen(
                 EmptyState(loading, "No albums found", Modifier.height(220.dp))
             }
             items(deviceAlbums, key = { it.key }) { album ->
-                AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onHide, onLumoraOnly, onShowEverywhere)
+                AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onEncrypt, onHide, onLumoraOnly, onShowEverywhere)
             }
         }
         if (pull > 0f) {
