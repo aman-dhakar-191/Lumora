@@ -22,8 +22,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -84,10 +86,14 @@ private fun LumoraApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val libraryStore = remember { LibraryStore(context) }
-    fun hasMediaAccess(): Boolean = if (Build.VERSION.SDK_INT >= 33) {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
-            (Build.VERSION.SDK_INT >= 34 && ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED)
+    fun hasMediaAccess(): Boolean = if (Build.VERSION.SDK_INT >= 34) {
+        val images = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+        val videos = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        val selected = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+        (images && videos) || selected
+    } else if (Build.VERSION.SDK_INT >= 33) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
     } else ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
     var hasAccess by remember { mutableStateOf(hasMediaAccess()) }
     var photos by remember { mutableStateOf<List<GalleryPhoto>>(emptyList()) }
@@ -97,6 +103,7 @@ private fun LumoraApp() {
     var lastTab by remember { mutableStateOf(Tab.Photos) }
     var searchOpen by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
+    var mediaFilter by remember { mutableStateOf("All") }
     var openAlbumKey by remember { mutableStateOf<String?>(null) }
     var viewer by remember { mutableStateOf<Pair<List<GalleryPhoto>, String>?>(null) }
     var privateOpen by remember { mutableStateOf(false) }
@@ -230,6 +237,13 @@ private fun LumoraApp() {
         "album" -> timeline.filter { it.albumKey == "device:$homeAlbumId" || it.albumKey == homeAlbumId }
         else -> timeline
     }.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
+    val filteredHomePhotos = when (mediaFilter) {
+        "Photos" -> homePhotos.filterNot { it.isVideo }
+        "Videos" -> homePhotos.filter { it.isVideo }
+        else -> homePhotos
+    }
+    val videoCount = homePhotos.count { it.isVideo }
+    val imageCount = homePhotos.size - videoCount
     val openAlbum = allAlbums.firstOrNull { it.key == openAlbumKey && it.key !in hiddenKeys }
     val openAlbumPhotos = openAlbum?.photos.orEmpty().filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
     val selecting = selected.isNotEmpty()
@@ -312,7 +326,7 @@ private fun LumoraApp() {
                     count = selected.size,
                     onClear = { selected.clear() },
                     onSelectAll = {
-                        val all = (if (openAlbum != null) openAlbumPhotos else homePhotos).map { it.key }
+                        val all = (if (openAlbum != null) openAlbumPhotos else filteredHomePhotos).map { it.key }
                         selected.clear(); selected.addAll(all)
                     }
                 )
@@ -357,9 +371,41 @@ private fun LumoraApp() {
                         }
                     }
                 )
-                tab == Tab.Photos -> PhotoGrid(homePhotos, selected, loading, grouped = search.isBlank(),
-                    emptyText = if (search.isBlank()) "No photos yet" else "No photos match \"$search\"",
-                    onOpen = { openPhoto(homePhotos, it) }, onLongPress = ::toggle)
+                tab == Tab.Photos -> Column(Modifier.fillMaxSize()) {
+                    val hasFullMediaAccess = Build.VERSION.SDK_INT < 34 ||
+                        (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED &&
+                         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED)
+                    Column {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        listOf("All", "Photos", "Videos").forEach { filter ->
+                            FilterChip(selected = mediaFilter == filter,
+                                onClick = { mediaFilter = filter; selected.clear() },
+                                label = { Text(when (filter) {
+                                    "Photos" -> "Photos $imageCount"
+                                    "Videos" -> "Videos $videoCount"
+                                    else -> "All ${homePhotos.size}"
+                                }) })
+                        }
+                    }
+                    if (!hasFullMediaAccess) {
+                        TextButton(onClick = { permissionLauncher.launch(permissions) },
+                            modifier = Modifier.align(Alignment.Start).padding(start = 12.dp)) {
+                            Icon(Icons.Rounded.VideoLibrary, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Allow access to all photos and videos")
+                        }
+                    }
+                    }
+                    PhotoGrid(filteredHomePhotos, selected, loading, grouped = search.isBlank(),
+                        emptyText = when {
+                            mediaFilter == "Videos" -> "No videos found. Check video access in Android permissions."
+                            mediaFilter == "Photos" -> "No photos yet"
+                            search.isNotBlank() -> "No media match \"$search\""
+                            else -> "No media found"
+                        },
+                        onOpen = { openPhoto(filteredHomePhotos, it) }, onLongPress = ::toggle)
+                }
                 openAlbum != null -> PhotoGrid(openAlbumPhotos, selected, loading, grouped = false,
                     emptyText = if (openAlbum.kind == AlbumSummary.Kind.Lumora) "Select photos in Photos, then tap Add to album" else "This album is empty",
                     onOpen = { openPhoto(openAlbumPhotos, it) }, onLongPress = ::toggle)
@@ -693,34 +739,35 @@ private fun AlbumsScreen(
     onShowEverywhere: (AlbumSummary) -> Unit,
     onSecretGesture: () -> Unit
 ) {
-    val listState = rememberLazyListState()
+    val listState = rememberLazyGridState()
     var pull by remember { mutableFloatStateOf(0f) }
     Box(Modifier.fillMaxSize().secretPullGesture(listState, onProgress = { pull = it }, onTrigger = onSecretGesture)) {
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            item {
+        LazyVerticalGrid(columns = GridCells.Fixed(2), modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
                 SectionLabel("Your albums") {
                     TextButton(onClick = onCreate) { Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("New album") }
                 }
             }
-            if (lumoraAlbums.isEmpty()) {
-                item {
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).border(1.dp, LumoraColors.Outline, RoundedCornerShape(16.dp))
-                        .clickable(onClick = onCreate).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.AddPhotoAlternate, null, tint = LumoraColors.Accent)
-                        Spacer(Modifier.width(14.dp))
-                        Text("Make an album, then long-press photos in Photos to add them. Your files aren't moved.",
-                            color = LumoraColors.TextSecondary, fontSize = 13.sp)
-                    }
+            if (lumoraAlbums.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).border(1.dp, LumoraColors.Outline, RoundedCornerShape(16.dp))
+                    .clickable(onClick = onCreate).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.AddPhotoAlternate, null, tint = LumoraColors.Accent)
+                    Spacer(Modifier.width(14.dp))
+                    Text("Make an album, then long-press photos in Photos to add them. Your files aren't moved.",
+                        color = LumoraColors.TextSecondary, fontSize = 13.sp)
                 }
             }
             items(lumoraAlbums, key = { it.key }) { album ->
                 AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onHide, onLumoraOnly, onShowEverywhere)
             }
-            item {
+            item(span = { GridItemSpan(maxLineSpan) }) {
                 SectionLabel("On this device", Modifier.padding(top = 8.dp)) { SortButton(albumSort, onSort) }
             }
-            if (deviceAlbums.isEmpty()) item { EmptyState(loading, "No albums found", Modifier.height(220.dp)) }
+            if (deviceAlbums.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                EmptyState(loading, "No albums found", Modifier.height(220.dp))
+            }
             items(deviceAlbums, key = { it.key }) { album ->
                 AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onHide, onLumoraOnly, onShowEverywhere)
             }
@@ -742,7 +789,7 @@ private fun AlbumsScreen(
  * the finger starts in the top band of the screen, and it travels a long way, mostly straight
  * down. An ordinary scroll can't meet those conditions, so it won't open by accident.
  */
-private fun Modifier.secretPullGesture(listState: LazyListState, onProgress: (Float) -> Unit, onTrigger: () -> Unit): Modifier =
+private fun Modifier.secretPullGesture(listState: LazyGridState, onProgress: (Float) -> Unit, onTrigger: () -> Unit): Modifier =
     pointerInput(listState) {
         val startBand = 96.dp.toPx()
         val required = 260.dp.toPx()
@@ -798,57 +845,58 @@ private fun AlbumRow(
     onShowEverywhere: (AlbumSummary) -> Unit
 ) {
     var menu by remember(album.key) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(LumoraColors.Surface)
-        .combinedClickable(onClick = { onOpen(album) }, onLongClick = { menu = true }).padding(start = 10.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)).background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(LumoraColors.Surface)
+        .combinedClickable(onClick = { onOpen(album) }, onLongClick = { menu = true })) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1.15f)
+            .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+            .background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
             val cover = album.photos.firstOrNull()
             if (cover != null) AsyncImage(cover.uri, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            else Icon(Icons.Rounded.PhotoAlbum, null, tint = LumoraColors.TextMuted)
+            else Icon(Icons.Rounded.PhotoAlbum, null, tint = LumoraColors.TextMuted, modifier = Modifier.size(42.dp))
+            Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) {
+                IconButton(onClick = { menu = true }) {
+                    Icon(Icons.Rounded.MoreVert, "Options for ${album.name}", tint = Color.White)
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text(if (isPinned) "Unpin" else "Pin to top") },
+                        leadingIcon = { Icon(Icons.Rounded.PushPin, null) }, onClick = { menu = false; onTogglePin(album) })
+                    if (album.kind == AlbumSummary.Kind.Lumora) {
+                        DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                            onClick = { menu = false; onRename(album) })
+                    }
+                    if (album.kind == AlbumSummary.Kind.Device) {
+                        DropdownMenuItem(text = { Text("Show only in Lumora") }, leadingIcon = { Icon(Icons.Rounded.PhonelinkLock, null) },
+                            onClick = { menu = false; onLumoraOnly(album) })
+                    }
+                    if (album.kind == AlbumSummary.Kind.LumoraOnly) {
+                        DropdownMenuItem(text = { Text("Show in all galleries") }, leadingIcon = { Icon(Icons.Rounded.Visibility, null) },
+                            onClick = { menu = false; onShowEverywhere(album) })
+                    }
+                    DropdownMenuItem(text = { Text("Hide album") }, leadingIcon = { Icon(Icons.Rounded.VisibilityOff, null) },
+                        onClick = { menu = false; onHide(album) })
+                    if (album.kind == AlbumSummary.Kind.Lumora) {
+                        DropdownMenuItem(text = { Text("Delete album", color = LumoraColors.Danger) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = LumoraColors.Danger) },
+                            onClick = { menu = false; onDelete(album) })
+                    }
+                }
+            }
         }
-        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(album.name, color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium, fontSize = 16.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Text(album.name, color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (isPinned) {
-                    Spacer(Modifier.width(6.dp))
-                    Icon(Icons.Rounded.PushPin, "Pinned", tint = LumoraColors.Accent, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.Rounded.PushPin, "Pinned", tint = LumoraColors.Accent, modifier = Modifier.size(13.dp))
                 }
             }
+            val videos = album.photos.count { it.isVideo }
+            val images = album.photos.size - videos
             Text(buildString {
-                val videos = album.photos.count { it.isVideo }
-                val images = album.photos.size - videos
-                append(if (videos == 0) "$images photo${if (images == 1) "" else "s"}"
-                    else if (images == 0) "$videos video${if (videos == 1) "" else "s"}"
-                    else "$images photos · $videos videos")
+                append(if (videos == 0) "$images photos" else if (images == 0) "$videos videos" else "$images photos · $videos videos")
                 if (album.kind == AlbumSummary.Kind.LumoraOnly) append(" · Lumora-only")
-            }, color = LumoraColors.TextSecondary, fontSize = 12.sp)
-        }
-        Box {
-            IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "Options for ${album.name}", tint = LumoraColors.TextMuted) }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text(if (isPinned) "Unpin" else "Pin to top") },
-                    leadingIcon = { Icon(Icons.Rounded.PushPin, null) }, onClick = { menu = false; onTogglePin(album) })
-                if (album.kind == AlbumSummary.Kind.Lumora) {
-                    DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
-                        onClick = { menu = false; onRename(album) })
-                }
-                if (album.kind == AlbumSummary.Kind.Device) {
-                    DropdownMenuItem(text = { Text("Show only in Lumora") }, leadingIcon = { Icon(Icons.Rounded.PhonelinkLock, null) },
-                        onClick = { menu = false; onLumoraOnly(album) })
-                }
-                if (album.kind == AlbumSummary.Kind.LumoraOnly) {
-                    DropdownMenuItem(text = { Text("Show in all galleries") }, leadingIcon = { Icon(Icons.Rounded.Visibility, null) },
-                        onClick = { menu = false; onShowEverywhere(album) })
-                }
-                DropdownMenuItem(text = { Text("Hide album") }, leadingIcon = { Icon(Icons.Rounded.VisibilityOff, null) },
-                    onClick = { menu = false; onHide(album) })
-                if (album.kind == AlbumSummary.Kind.Lumora) {
-                    DropdownMenuItem(text = { Text("Delete album", color = LumoraColors.Danger) },
-                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = LumoraColors.Danger) },
-                        onClick = { menu = false; onDelete(album) })
-                }
-            }
+            }, color = LumoraColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
