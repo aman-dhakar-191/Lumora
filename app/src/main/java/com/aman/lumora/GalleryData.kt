@@ -178,7 +178,7 @@ fun loadPhotos(
             val collectionUri = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             val takenMs = if (isVideo) 0L else cursor.getLong(taken)
             result += GalleryPhoto(
-                key = "ms:$mediaId",
+                key = if (isVideo) "ms:video:$mediaId" else "ms:$mediaId",
                 uri = ContentUris.withAppendedId(collectionUri, mediaId),
                 name = cursor.getString(name) ?: if (isVideo) "Video" else "Photo",
                 dateSeconds = if (takenMs > 0) takenMs / 1000 else cursor.getLong(added),
@@ -193,8 +193,10 @@ fun loadPhotos(
     lumoraOnly.forEach { folder -> result += LumoraOnlyFolders.list(context, folder) }
     pickedMedia.forEach { picked ->
         val uri = Uri.parse(picked.uri)
-        result += GalleryPhoto(picked.key, uri, picked.name, picked.dateSeconds,
-            "picked", "Picked", "Picked", picked.mimeType.startsWith("video/"), picked.mimeType)
+        if (result.none { it.uri == uri }) {
+            result += GalleryPhoto(picked.key, uri, picked.name, picked.dateSeconds,
+                "picked", "Picked", "Picked", picked.mimeType.startsWith("video/"), picked.mimeType)
+        }
     }
     return result.distinctBy { it.key }.sortedByDescending { it.dateSeconds }
 }

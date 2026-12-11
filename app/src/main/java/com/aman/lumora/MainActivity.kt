@@ -8,6 +8,7 @@ import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -159,7 +160,7 @@ private fun LumoraApp() {
                 withContext(Dispatchers.IO) { libraryStore.save(next) }
                 photos = withContext(Dispatchers.IO) { loadPhotos(context, next.lumoraOnly, next.pickedMedia) }
                 selected.clear()
-                selected.addAll(imported.map { it.key })
+                selected.addAll(imported.mapNotNull { item -> photos.firstOrNull { it.uri.toString() == item.uri }?.key })
                 showAddToAlbum = true
                 toast("${imported.size} selected. Choose a Lumora album.")
             }
@@ -325,7 +326,7 @@ private fun LumoraApp() {
                     search = search,
                     canSearch = hasAccess && tab != Tab.Settings && (tab == Tab.Photos || openAlbum != null),
                     canPickMedia = hasAccess && tab == Tab.Photos && openAlbum == null,
-                    onPickMedia = { mediaPicker.launch(ActivityResultContracts.PickVisualMedia.Request(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                    onPickMedia = { mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                     onSearchToggle = { searchOpen = !searchOpen; if (!searchOpen) search = "" },
                     onSearchChange = { search = it },
                     onBack = { openAlbumKey = null; search = ""; searchOpen = false },
