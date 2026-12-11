@@ -22,8 +22,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -370,6 +372,10 @@ private fun LumoraApp() {
                     }
                 )
                 tab == Tab.Photos -> Column(Modifier.fillMaxSize()) {
+                    val hasFullMediaAccess = Build.VERSION.SDK_INT < 34 ||
+                        (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED &&
+                         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED)
+                    Column {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         listOf("All", "Photos", "Videos").forEach { filter ->
@@ -381,6 +387,15 @@ private fun LumoraApp() {
                                     else -> "All ${homePhotos.size}"
                                 }) })
                         }
+                    }
+                    if (!hasFullMediaAccess) {
+                        TextButton(onClick = { permissionLauncher.launch(permissions) },
+                            modifier = Modifier.align(Alignment.Start).padding(start = 12.dp)) {
+                            Icon(Icons.Rounded.VideoLibrary, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Allow access to all photos and videos")
+                        }
+                    }
                     }
                     PhotoGrid(filteredHomePhotos, selected, loading, grouped = search.isBlank(),
                         emptyText = when {
@@ -724,7 +739,7 @@ private fun AlbumsScreen(
     onShowEverywhere: (AlbumSummary) -> Unit,
     onSecretGesture: () -> Unit
 ) {
-    val listState = rememberLazyListState()
+    val listState = rememberLazyGridState()
     var pull by remember { mutableFloatStateOf(0f) }
     Box(Modifier.fillMaxSize().secretPullGesture(listState, onProgress = { pull = it }, onTrigger = onSecretGesture)) {
         LazyVerticalGrid(columns = GridCells.Fixed(2), modifier = Modifier.fillMaxSize(),
@@ -774,7 +789,7 @@ private fun AlbumsScreen(
  * the finger starts in the top band of the screen, and it travels a long way, mostly straight
  * down. An ordinary scroll can't meet those conditions, so it won't open by accident.
  */
-private fun Modifier.secretPullGesture(listState: LazyListState, onProgress: (Float) -> Unit, onTrigger: () -> Unit): Modifier =
+private fun Modifier.secretPullGesture(listState: LazyGridState, onProgress: (Float) -> Unit, onTrigger: () -> Unit): Modifier =
     pointerInput(listState) {
         val startBand = 96.dp.toPx()
         val required = 260.dp.toPx()
