@@ -106,6 +106,7 @@ private fun LumoraApp() {
     var searchOpen by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var mediaFilter by remember { mutableStateOf("Home") }
+    var showAlbumVideos by remember { mutableStateOf(false) }
     var openAlbumKey by remember { mutableStateOf<String?>(null) }
     var viewer by remember { mutableStateOf<Pair<List<GalleryPhoto>, String>?>(null) }
     var privateOpen by remember { mutableStateOf(false) }
@@ -214,11 +215,10 @@ private fun LumoraApp() {
         "album" -> timeline.filter { it.albumKey == "device:$homeAlbumId" || it.albumKey == homeAlbumId }
         else -> timeline
     }.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
-    val filteredHomePhotos = when (mediaFilter) {
-        "Photos" -> homePhotos.filterNot { it.isVideo }
-        "Videos" -> homePhotos.filter { it.isVideo }
-        else -> homePhotos
-    }
+    // Photos tab follows the user's Settings source (All photos, Camera, or one album).
+    // Video browsing is intentionally available only from the Albums tab.
+    val filteredHomePhotos = homePhotos
+    val albumVideos = timeline.filter { it.isVideo }
     val videoCount = homePhotos.count { it.isVideo }
     val imageCount = homePhotos.size - videoCount
     val openAlbum = allAlbums.firstOrNull { it.key == openAlbumKey && it.key !in hiddenKeys }
@@ -228,7 +228,7 @@ private fun LumoraApp() {
 
     fun toggle(photo: GalleryPhoto) { if (photo.key in selected) selected.remove(photo.key) else selected.add(photo.key) }
     fun openPhoto(list: List<GalleryPhoto>, photo: GalleryPhoto) { if (selecting) toggle(photo) else viewer = list to photo.key }
-    fun goTo(next: Tab) { selected.clear(); openAlbumKey = null; search = ""; searchOpen = false; if (tab != Tab.Settings) lastTab = tab; tab = next; if (next == Tab.Photos) mediaFilter = "Home" }
+    fun goTo(next: Tab) { selected.clear(); openAlbumKey = null; showAlbumVideos = false; search = ""; searchOpen = false; if (tab != Tab.Settings) lastTab = tab; tab = next; mediaFilter = "Home" }
 
     val lumoraOnlyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val album = lumoraOnlyCandidate ?: return@rememberLauncherForActivityResult
@@ -246,11 +246,12 @@ private fun LumoraApp() {
         }
     }
 
-    BackHandler(enabled = !privateOpen && (selecting || openAlbumKey != null || mediaFilter != "Home" || searchOpen || tab != Tab.Photos)) {
+    BackHandler(enabled = !privateOpen && (selecting || openAlbumKey != null || showAlbumVideos || searchOpen || tab != Tab.Photos)) {
         when {
             selecting -> selected.clear()
             searchOpen -> { searchOpen = false; search = "" }
             openAlbumKey != null -> openAlbumKey = null
+            showAlbumVideos -> showAlbumVideos = false
             tab == Tab.Settings -> tab = lastTab
             mediaFilter != "Home" -> mediaFilter = "Home"
             else -> goTo(Tab.Photos)
@@ -314,14 +315,14 @@ private fun LumoraApp() {
                     album = openAlbum,
                     photoCount = timeline.size,
                     loading = loading,
-                    photoFilter = mediaFilter,
+                    photoFilter = if (showAlbumVideos) "Videos" else "Home",
                     videoCount = videoCount,
                     searchOpen = searchOpen,
                     search = search,
                     canSearch = hasAccess && tab != Tab.Settings && (tab == Tab.Photos || openAlbum != null),
                     onSearchToggle = { searchOpen = !searchOpen; if (!searchOpen) search = "" },
                     onSearchChange = { search = it },
-                    onBack = { if (mediaFilter != "Home") mediaFilter = "Home" else openAlbumKey = null; search = ""; searchOpen = false },
+                    onBack = { if (showAlbumVideos) showAlbumVideos = false else if (mediaFilter != "Home") mediaFilter = "Home" else openAlbumKey = null; search = ""; searchOpen = false },
                     onSettings = { goTo(Tab.Settings) },
                     onCloseSettings = { tab = lastTab }
                 )
@@ -350,8 +351,16 @@ private fun LumoraApp() {
                     }
                 )
                 tab == Tab.Photos -> {
+                    PhotoGrid(filteredHomePhotos, selected, loading, grouped = search.isBlank(),
+                        emptyText = if (search.isNotBlank()) "No media match \"$search\"" else "No media found",
+                        onOpen = { openPhoto(filteredHomePhotos, it) }, onLongPress = ::toggle)
+                }
+                openAlbum != null -> PhotoGrid(openAlbumPhotos, selected, loading, grouped = false,
+                    emptyText = if (openAlbum.kind == AlbumSummary.Kind.Lumora) "Select photos in Photos, then tap Add to album" else "This album is empty",
+                    onOpen = { openPhoto(openAlbumPhotos, it) }, onLongPress = ::toggle)
+                showAlbumVideos -> {
                     Column(Modifier.fillMaxSize()) {
-                        if (mediaFilter == "Videos" && !videoAccess) {
+                        if (!videoAccess) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Text("Video access is limited. Allow access to show all videos.",
@@ -362,25 +371,17 @@ private fun LumoraApp() {
                                 }) { Text("Allow") }
                             }
                         }
-                        PhotoGrid(filteredHomePhotos, selected, loading, grouped = search.isBlank(),
-                            emptyText = when {
-                                mediaFilter == "Videos" && !videoAccess -> "Allow video access to see your videos."
-                                mediaFilter == "Videos" -> "No videos found on this device."
-                                search.isNotBlank() -> "No media match \"$search\""
-                                else -> "No media found"
-                            },
-                            onOpen = { openPhoto(filteredHomePhotos, it) }, onLongPress = ::toggle)
+                        PhotoGrid(albumVideos, selected, loading, grouped = search.isBlank(),
+                            emptyText = if (!videoAccess) "Allow video access to see your videos." else "No videos found on this device.",
+                            onOpen = { openPhoto(albumVideos, it) }, onLongPress = ::toggle)
                     }
                 }
-                openAlbum != null -> PhotoGrid(openAlbumPhotos, selected, loading, grouped = false,
-                    emptyText = if (openAlbum.kind == AlbumSummary.Kind.Lumora) "Select photos in Photos, then tap Add to album" else "This album is empty",
-                    onOpen = { openPhoto(openAlbumPhotos, it) }, onLongPress = ::toggle)
                 else -> AlbumsScreen(
                     photos = timeline,
                     videoAccess = videoAccess,
                     pinnedAlbums = (visibleLumoraAlbums + visibleDeviceAlbums).filter { it.key in pinned },
-                    onOpenAll = { tab = Tab.Photos; mediaFilter = "All"; selected.clear() },
-                    onOpenVideos = { tab = Tab.Photos; mediaFilter = "Videos"; selected.clear() },
+                    onOpenAll = { tab = Tab.Photos; mediaFilter = "Home"; showAlbumVideos = false; selected.clear() },
+                    onOpenVideos = { showAlbumVideos = true; selected.clear(); search = ""; searchOpen = false },
                     onRequestVideoAccess = {
                         if (Build.VERSION.SDK_INT >= 33) videoPermissionLauncher.launch(Manifest.permission.READ_MEDIA_VIDEO)
                         else permissionLauncher.launch(permissions)
