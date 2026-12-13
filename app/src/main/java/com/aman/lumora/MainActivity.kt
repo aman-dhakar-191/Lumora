@@ -65,6 +65,15 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
+private data class PendingEncryptedMove(
+    val album: AlbumSummary,
+    val requestedUris: List<Uri>,
+    val allMediaStoreUris: List<Uri>,
+    val totalSourceCount: Int,
+    val directDeleted: Int,
+    val directKept: Int
+)
+
 private data class PendingHiddenMove(
     val album: AlbumSummary,
     val requestedUris: List<Uri>,
@@ -135,6 +144,7 @@ private fun LumoraApp() {
     var privateSpaceChoiceCandidate by remember { mutableStateOf<AlbumSummary?>(null) }
     var visibilityAlbumCandidate by remember { mutableStateOf<AlbumSummary?>(null) }
     var pendingHiddenMove by remember { mutableStateOf<PendingHiddenMove?>(null) }
+    var pendingEncryptedMove by remember { mutableStateOf<PendingEncryptedMove?>(null) }
     var encryptProgress by remember { mutableStateOf<String?>(null) }
     var encryptProgressFraction by remember { mutableFloatStateOf(0f) }
     var snackbar by remember { mutableStateOf<String?>(null) }
@@ -216,6 +226,37 @@ private fun LumoraApp() {
                 approved && deleted > 0 -> toast("${pending.album.name} is in Hidden Space. $deleted originals were removed; the rest were kept.")
                 approved -> toast("A verified copy is in Hidden Space, but the originals were kept because they could not all be verified or deleted.")
                 else -> toast("A verified copy is in Hidden Space, but the originals were kept because deletion wasn't approved.")
+            }
+            refresh()
+        }
+    }
+    val encryptedDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val pending = pendingEncryptedMove
+        pendingEncryptedMove = null
+        if (pending == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val approved = result.resultCode == Activity.RESULT_OK
+            val deleted = if (approved) withContext(Dispatchers.IO) {
+                pending.requestedUris.count { uri ->
+                    runCatching {
+                        context.contentResolver.query(uri, arrayOf("_id"), null, null, null)?.use { it.moveToFirst() } ?: true
+                    }.getOrDefault(true).not()
+                }
+            } else 0
+            val complete = approved && deleted == pending.allMediaStoreUris.size &&
+                pending.requestedUris.size == pending.allMediaStoreUris.size &&
+                pending.allMediaStoreUris.size + pending.directDeleted == pending.totalSourceCount &&
+                pending.directKept == 0
+            if (complete && pending.album.kind == AlbumSummary.Kind.Lumora) {
+                val sourceId = pending.album.key.removePrefix("lumora:")
+                updateLibrary { it.deleteAlbum(sourceId) }
+                pinned.remove(pending.album.key)
+                preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
+            }
+            when {
+                complete -> toast("${pending.album.name} encrypted and moved. All originals were removed.")
+                approved -> toast("${pending.album.name} is encrypted. ${pending.directDeleted + deleted} originals were removed; ${pending.totalSourceCount - pending.directDeleted - deleted} were kept.")
+                else -> toast("${pending.album.name} is encrypted, but Android deletion wasn't approved. The originals remain.")
             }
             refresh()
         }
@@ -666,20 +707,37 @@ private fun LumoraApp() {
                                         }
                                     }
                                     encryptProgress = "Checking originals before removal…"
-                                    val outcome = withContext(Dispatchers.IO) { store.deleteVerifiedGallerySources(result) { done, total ->
-                                        encryptProgress = "Removing originals ${done + 1} of $total"
-                                        encryptProgressFraction = done / total.coerceAtLeast(1).toFloat()
-                                    } }
-                                    if (outcome.kept == 0 && album.kind == AlbumSummary.Kind.Lumora) {
-                                        val sourceId = album.key.removePrefix("lumora:")
-                                        updateLibrary { it.deleteAlbum(sourceId) }
-                                        pinned.remove(album.key)
-                                        preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
+                                    val safeMediaUris = withContext(Dispatchers.IO) { store.verifiedMediaStoreSources(result).distinct() }
+                                    val outcome = withContext(Dispatchers.IO) {
+                                        store.deleteVerifiedGallerySources(result, onProgress = { done, total ->
+                                            encryptProgress = "Removing originals ${done + 1} of $total"
+                                            encryptProgressFraction = done / total.coerceAtLeast(1).toFloat()
+                                        }, skipUris = safeMediaUris.toSet())
                                     }
-                                    toast(if (outcome.kept == 0) "${result.album.itemCount} items encrypted and originals removed."
-                                        else "${result.album.itemCount} items encrypted. ${outcome.deleted} originals removed; ${outcome.kept} kept because Android or the source provider blocked deletion.")
-                                    encryptAlbumCandidate = null
-                                    refresh()
+                                    val allSources = album.photos.map { it.uri }.distinct()
+                                    val allMediaUris = allSources.filter { it.authority == "media" && it.scheme == "content" }
+                                    if (Build.VERSION.SDK_INT >= 30 && safeMediaUris.isNotEmpty()) {
+                                        val request = withContext(Dispatchers.IO) {
+                                            android.provider.MediaStore.createDeleteRequest(context.contentResolver, safeMediaUris)
+                                        }
+                                        pendingEncryptedMove = PendingEncryptedMove(
+                                            album, safeMediaUris, allMediaUris, allSources.size, outcome.deleted, outcome.kept
+                                        )
+                                        encryptAlbumCandidate = null
+                                        encryptedDeleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                                    } else {
+                                        val complete = outcome.kept == 0 && outcome.deleted == allSources.size
+                                        if (complete && album.kind == AlbumSummary.Kind.Lumora) {
+                                            val sourceId = album.key.removePrefix("lumora:")
+                                            updateLibrary { it.deleteAlbum(sourceId) }
+                                            pinned.remove(album.key)
+                                            preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
+                                        }
+                                        toast(if (complete) "${result.album.itemCount} items encrypted and originals removed."
+                                            else "${result.album.itemCount} items encrypted. ${allSources.size - outcome.deleted} originals were kept because Android or the source provider blocked deletion.")
+                                        encryptAlbumCandidate = null
+                                        refresh()
+                                    }
                                 } catch (error: Throwable) {
                                     toast(error.message ?: "Encryption failed. Originals were not changed.")
                                     encryptAlbumCandidate = null

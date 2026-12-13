@@ -172,12 +172,44 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
      * verified encrypted copy. Android/provider deletion restrictions are treated as "kept";
      * no original is removed unless the encrypted copy and source bytes both match.
      */
-    fun deleteVerifiedGallerySources(result: ImportResult, onProgress: (Int, Int) -> Unit = { _, _ -> }): DeleteResult {
+    /**
+     * Returns only MediaStore sources whose current bytes still match their verified encrypted copy.
+     * The caller can pass these to MediaStore.createDeleteRequest on Android 11+.
+     */
+    fun verifiedMediaStoreSources(result: ImportResult): List<Uri> {
+        val stored = items(result.album.id).associateBy { it.id }
+        return result.verifiedSources.filter { source ->
+            if (source.uri.scheme != "content" || source.uri.authority != "media") return@filter false
+            runCatching {
+                val encrypted = stored[source.itemId]
+                val encryptedMatches = encrypted != null &&
+                    SecureMediaFormat.sha256Of(encrypted.file, wrapper) == (source.length to source.sha256)
+                val sourceHash = context.contentResolver.openInputStream(source.uri)?.use { input ->
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        digest.update(buffer, 0, count)
+                    }
+                    digest.digest().joinToString("") { "%02x".format(it) }
+                }
+                encryptedMatches && sourceHash == source.sha256
+            }.getOrDefault(false)
+        }.map { it.uri }
+    }
+
+    fun deleteVerifiedGallerySources(
+        result: ImportResult,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+        skipUris: Set<Uri> = emptySet()
+    ): DeleteResult {
         val stored = items(result.album.id).associateBy { it.id }
         var deleted = 0
         var kept = 0
         result.verifiedSources.forEachIndexed { index, source ->
             onProgress(index, result.verifiedSources.size)
+            if (source.uri in skipUris) return@forEachIndexed
             val removed = try {
                 val encrypted = stored[source.itemId]
                 val encryptedMatches = encrypted != null &&
