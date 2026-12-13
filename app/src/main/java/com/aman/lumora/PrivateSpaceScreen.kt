@@ -96,9 +96,6 @@ fun PrivateSpaceScreen(
     val activity = context as? FragmentActivity
     val scope = rememberCoroutineScope()
     val store = remember { PrivateSpaceStore(context) }
-    val hiddenStore = remember { HiddenSpaceStore(context) }
-    var hiddenStorageAlbums by remember { mutableStateOf<List<HiddenSpaceStore.Album>>(emptyList()) }
-    var deleteHiddenTarget by remember { mutableStateOf<HiddenSpaceStore.Album?>(null) }
     var unlocked by remember { mutableStateOf(false) }
     var lockError by remember { mutableStateOf<String?>(null) }
     var availability by remember { mutableStateOf(PrivateSpaceLock.availability(context)) }
@@ -202,6 +199,9 @@ private fun UnlockedPrivateSpace(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val hiddenStore = remember { HiddenSpaceStore(context) }
+    var hiddenStorageAlbums by remember { mutableStateOf<List<HiddenSpaceStore.Album>>(emptyList()) }
+    var deleteHiddenTarget by remember { mutableStateOf<HiddenSpaceStore.Album?>(null) }
     var albums by remember { mutableStateOf<List<PrivateSpaceStore.Album>>(emptyList()) }
     var view by remember { mutableStateOf<PrivateView>(PrivateView.Home) }
     var progress by remember { mutableStateOf<String?>(null) }
