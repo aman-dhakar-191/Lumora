@@ -1,6 +1,7 @@
 package com.aman.lumora
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -8,6 +9,7 @@ import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -123,6 +125,9 @@ private fun LumoraApp() {
     var deleteAlbum by remember { mutableStateOf<Library.LumoraAlbum?>(null) }
     var lumoraOnlyCandidate by remember { mutableStateOf<AlbumSummary?>(null) }
     var encryptAlbumCandidate by remember { mutableStateOf<AlbumSummary?>(null) }
+    var privateSpaceChoiceCandidate by remember { mutableStateOf<AlbumSummary?>(null) }
+    var visibilityAlbumCandidate by remember { mutableStateOf<AlbumSummary?>(null) }
+    var pendingHiddenMove by remember { mutableStateOf<AlbumSummary?>(null) }
     var encryptProgress by remember { mutableStateOf<String?>(null) }
     var encryptProgressFraction by remember { mutableFloatStateOf(0f) }
     var snackbar by remember { mutableStateOf<String?>(null) }
@@ -161,6 +166,25 @@ private fun LumoraApp() {
     val videoPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         hasAccess = hasMediaAccess()
         videoAccess = hasVideoAccess()
+    }
+    val hiddenDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val movedAlbum = pendingHiddenMove
+        pendingHiddenMove = null
+        if (movedAlbum == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            if (result.resultCode == Activity.RESULT_OK) {
+                if (movedAlbum.kind == AlbumSummary.Kind.Lumora) {
+                    val sourceId = movedAlbum.key.removePrefix("lumora:")
+                    updateLibrary { it.deleteAlbum(sourceId) }
+                    pinned.remove(movedAlbum.key)
+                    preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
+                }
+                toast("${movedAlbum.name} moved to Hidden Space. The originals were removed.")
+            } else {
+                toast("A verified copy is in Hidden Space, but the originals were kept because deletion wasn't approved.")
+            }
+            refresh()
+        }
     }
 
     suspend fun refresh() {
@@ -439,11 +463,8 @@ private fun LumoraApp() {
                     },
                     onRename = { album -> renameAlbum = lib.albums.firstOrNull { it.key == album.key } },
                     onDelete = { album -> deleteAlbum = lib.albums.firstOrNull { it.key == album.key } },
-                    onEncrypt = { album -> encryptAlbumCandidate = album },
-                    onHide = { album ->
-                        updateLibrary { it.hide(album.key) }
-                        toast("${album.name} is hidden. Find it in Private Space.")
-                    },
+                    onEncrypt = { album -> privateSpaceChoiceCandidate = album },
+                    onVisibility = { album -> visibilityAlbumCandidate = album },
                     onLumoraOnly = { album ->
                         if (Build.VERSION.SDK_INT < 29 || album.folderPath.isBlank()) toast("This album's folder can't be made Lumora-only on this phone.")
                         else lumoraOnlyCandidate = album
@@ -468,11 +489,124 @@ private fun LumoraApp() {
 
     viewer?.let { (list, key) -> PhotoViewer(list, key, dragToCloseDirection = photoDismissDirection, onClose = { viewer = null }) }
 
+    privateSpaceChoiceCandidate?.let { album ->
+        AlertDialog(
+            onDismissRequest = { privateSpaceChoiceCandidate = null },
+            icon = { Icon(Icons.Rounded.Lock, null, tint = LumoraColors.Accent) },
+            title = { Text("How should Lumora protect this album?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Column {
+                        Text("Encrypted (recommended)", color = LumoraColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+                        Text("Encrypt every photo and video, verify the encrypted copies, then ask Android to delete the originals. The files are protected at rest.",
+                            color = LumoraColors.TextSecondary, fontSize = 13.sp)
+                    }
+                    Divider(color = LumoraColors.Outline)
+                    Column {
+                        Text("Hidden, not encrypted", color = LumoraColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+                        Text("Move verified copies into Lumora's app-private Hidden Space. The files are not encrypted. Android may ask permission to remove the originals.",
+                            color = LumoraColors.TextSecondary, fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = {
+                        privateSpaceChoiceCandidate = null
+                        encryptAlbumCandidate = album
+                    }) { Text("Encrypted") }
+                    TextButton(onClick = {
+                        privateSpaceChoiceCandidate = null
+                        scope.launch {
+                            try {
+                                toast("Copying and verifying unencrypted files…")
+                                withContext(Dispatchers.IO) {
+                                    HiddenSpaceStore(context).importGalleryAlbum(album.name, album.photos)
+                                }
+                                val mediaUris = album.photos.map { it.uri }.distinct()
+                                val allMediaStore = mediaUris.isNotEmpty() && mediaUris.all { it.authority == "media" && it.scheme == "content" }
+                                if (Build.VERSION.SDK_INT >= 30 && allMediaStore) {
+                                    val request = withContext(Dispatchers.IO) {
+                                        android.provider.MediaStore.createDeleteRequest(context.contentResolver, mediaUris)
+                                    }
+                                    pendingHiddenMove = album
+                                    hiddenDeleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                                } else {
+                                    toast("Verified files are in Hidden Space, but the originals were kept because Android deletion approval isn't available for every source item.")
+                                }
+                            } catch (error: Throwable) {
+                                toast(error.message ?: "Moving to Hidden Space failed. Originals were not changed.")
+                            }
+                        }
+                    }) { Text("Hidden, not encrypted") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { privateSpaceChoiceCandidate = null }) { Text("Cancel") } }
+        )
+    }
+
+    visibilityAlbumCandidate?.let { album ->
+        val showInLumora = album.key !in lib.hidden
+        val canControlOtherGallery = album.kind != AlbumSummary.Kind.Lumora
+        val showInOtherGalleries = album.kind == AlbumSummary.Kind.Device
+        AlertDialog(
+            onDismissRequest = { visibilityAlbumCandidate = null },
+            title = { Text("Visibility · ${album.name}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Show in Lumora", color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium)
+                            Text("Show this album in Lumora's normal Photos and Albums screens.", color = LumoraColors.TextSecondary, fontSize = 12.sp)
+                        }
+                        Switch(checked = showInLumora, onCheckedChange = { show ->
+                            updateLibrary { if (show) it.unhide(album.key) else it.hide(album.key) }
+                        })
+                    }
+                    Divider(color = LumoraColors.Outline)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Show in other gallery apps", color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium)
+                            Text(
+                                if (canControlOtherGallery) "Controls the .nomedia marker for this device folder. Nothing is moved."
+                                else "This is a Lumora-only album, not a device folder. Its original files keep their existing visibility.",
+                                color = LumoraColors.TextSecondary, fontSize = 12.sp
+                            )
+                        }
+                        Switch(
+                            checked = showInOtherGalleries,
+                            enabled = canControlOtherGallery && (album.kind == AlbumSummary.Kind.Device || album.kind == AlbumSummary.Kind.LumoraOnly),
+                            onCheckedChange = { show ->
+                                visibilityAlbumCandidate = null
+                                if (show) {
+                                    val folder = lib.lumoraOnly.firstOrNull { it.key == album.key }
+                                    if (folder == null) toast("Lumora couldn't find that folder's visibility setting.")
+                                    else scope.launch {
+                                        val ok = withContext(Dispatchers.IO) { LumoraOnlyFolders.disable(context, folder) }
+                                        if (ok) {
+                                            updateLibrary { it.copy(lumoraOnly = it.lumoraOnly - folder) }
+                                            toast("${folder.name} is visible in other gallery apps again.")
+                                            refresh()
+                                        } else toast("Lumora couldn't reach that folder. Check it still exists.")
+                                    }
+                                } else {
+                                    if (Build.VERSION.SDK_INT < 29 || album.folderPath.isBlank()) toast("This album's folder can't be hidden from other galleries on this phone.")
+                                    else lumoraOnlyCandidate = album
+                                }
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { visibilityAlbumCandidate = null }) { Text("Done") } }
+        )
+    }
+
     encryptAlbumCandidate?.let { album ->
         AlertDialog(
             onDismissRequest = { if (encryptProgress == null) encryptAlbumCandidate = null },
             icon = { Icon(Icons.Rounded.EnhancedEncryption, null, tint = LumoraColors.Teal) },
-            title = { Text("Encrypt ${album.name}") },
+            title = { Text("Move ${album.name} to Private Space") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Lumora will encrypt and verify all ${album.photos.size} photos and videos before offering to remove any originals.")
@@ -480,43 +614,12 @@ private fun LumoraApp() {
                         Text(encryptProgress!!, color = LumoraColors.TextSecondary, fontSize = 12.sp)
                         LinearProgressIndicator(progress = { encryptProgressFraction }, modifier = Modifier.fillMaxWidth())
                     } else {
-                        Text("Choose what happens to the originals:", color = LumoraColors.TextSecondary)
+                        Text("Lumora encrypts and verifies every item, then asks Android to remove the originals.", color = LumoraColors.TextSecondary)
                     }
                 }
             },
             confirmButton = {
                 Column(horizontalAlignment = Alignment.End) {
-                    TextButton(enabled = encryptProgress == null, onClick = {
-                        val activity = context as? FragmentActivity
-                        if (activity == null) { toast("Secure authentication isn't available here."); return@TextButton }
-                        if (PrivateSpaceLock.availability(context) != PrivateSpaceLock.Availability.Ready) {
-                            toast("Set up a phone screen lock before using Private Space."); return@TextButton
-                        }
-                        PrivateSpaceLock.authenticate(activity, onSuccess = {
-                            scope.launch {
-                                encryptProgress = "Copying and encrypting…"
-                                encryptProgressFraction = 0f
-                                try {
-                                    val result = withContext(Dispatchers.IO) {
-                                        PrivateSpaceStore(context).importGalleryAlbum(album.name, album.photos,
-                                            sourceLumoraAlbumId = album.key.removePrefix("lumora:").takeIf { album.kind == AlbumSummary.Kind.Lumora }) { done, total, phase ->
-                                            encryptProgress = "$phase ${minOf(done + 1, total)} of $total"
-                                            encryptProgressFraction = done / total.coerceAtLeast(1).toFloat()
-                                        }
-                                    }
-                                    toast("${result.album.itemCount} items encrypted. Originals remain in the gallery.")
-                                    encryptAlbumCandidate = null
-                                } catch (error: Throwable) {
-                                    toast(error.message ?: "Encryption failed. Originals were not changed.")
-                                    encryptAlbumCandidate = null
-                                } finally { encryptProgress = null }
-                            }
-                        }, onError = { message -> if (message != null) toast(message) })
-                    }) {
-                        Icon(Icons.Rounded.FileCopy, null, tint = LumoraColors.Accent)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Copy & Encrypt")
-                    }
                     TextButton(enabled = encryptProgress == null, onClick = {
                         val activity = context as? FragmentActivity
                         if (activity == null) { toast("Secure authentication isn't available here."); return@TextButton }
@@ -560,7 +663,7 @@ private fun LumoraApp() {
                     }) {
                         Icon(Icons.Rounded.DriveFileMove, null, tint = LumoraColors.Teal)
                         Spacer(Modifier.width(6.dp))
-                        Text("Move & Encrypt")
+                        Text("Move as Encrypted")
                     }
                 }
             },
@@ -980,7 +1083,7 @@ private fun AlbumsScreen(
     onRename: (AlbumSummary) -> Unit,
     onDelete: (AlbumSummary) -> Unit,
     onEncrypt: (AlbumSummary) -> Unit,
-    onHide: (AlbumSummary) -> Unit,
+    onVisibility: (AlbumSummary) -> Unit,
     onLumoraOnly: (AlbumSummary) -> Unit,
     onShowEverywhere: (AlbumSummary) -> Unit,
     onSecretGesture: () -> Unit
@@ -1046,7 +1149,7 @@ private fun AlbumsScreen(
                 }
             }
             items(lumoraAlbums, key = { it.key }) { album ->
-                AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onEncrypt, onHide, onLumoraOnly, onShowEverywhere)
+                AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onEncrypt, onVisibility, onLumoraOnly, onShowEverywhere)
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 SectionLabel("On this device", Modifier.padding(top = 8.dp)) { SortButton(albumSort, onSort) }
@@ -1055,7 +1158,7 @@ private fun AlbumsScreen(
                 EmptyState(loading, "No albums found", Modifier.height(220.dp))
             }
             items(deviceAlbums, key = { it.key }) { album ->
-                AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onEncrypt, onHide, onLumoraOnly, onShowEverywhere)
+                AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onEncrypt, onVisibility, onLumoraOnly, onShowEverywhere)
             }
         }
         if (pull > 0f) {
@@ -1127,7 +1230,7 @@ private fun AlbumRow(
     onRename: (AlbumSummary) -> Unit,
     onDelete: (AlbumSummary) -> Unit,
     onEncrypt: (AlbumSummary) -> Unit,
-    onHide: (AlbumSummary) -> Unit,
+    onVisibility: (AlbumSummary) -> Unit,
     onLumoraOnly: (AlbumSummary) -> Unit,
     onShowEverywhere: (AlbumSummary) -> Unit
 ) {
@@ -1145,30 +1248,19 @@ private fun AlbumRow(
                     Icon(Icons.Rounded.MoreVert, "Options for ${album.name}", tint = Color.White)
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text(if (isPinned) "Unpin from top" else "Pin to top") },
+                    DropdownMenuItem(text = { Text(if (isPinned) "Unpin album" else "Pin album") },
                         leadingIcon = { Icon(Icons.Rounded.PushPin, null, tint = LumoraColors.Accent) },
                         onClick = { menu = false; onTogglePin(album) })
-                    DropdownMenuItem(
-                        text = { Text("Encrypt album", color = LumoraColors.Teal, fontWeight = FontWeight.SemiBold) },
-                        leadingIcon = { Icon(Icons.Rounded.EnhancedEncryption, null, tint = LumoraColors.Teal) },
-                        onClick = { menu = false; onEncrypt(album) }
-                    )
+                    DropdownMenuItem(text = { Text("Visibility") },
+                        leadingIcon = { Icon(Icons.Rounded.Visibility, null, tint = LumoraColors.Accent) },
+                        onClick = { menu = false; onVisibility(album) })
+                    DropdownMenuItem(text = { Text("Move to Private Space", color = LumoraColors.Teal, fontWeight = FontWeight.SemiBold) },
+                        leadingIcon = { Icon(Icons.Rounded.Lock, null, tint = LumoraColors.Teal) },
+                        onClick = { menu = false; onEncrypt(album) })
                     if (album.kind == AlbumSummary.Kind.Lumora) {
-                        DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                        DropdownMenuItem(text = { Text("Rename album") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
                             onClick = { menu = false; onRename(album) })
-                    }
-                    if (album.kind == AlbumSummary.Kind.Device) {
-                        DropdownMenuItem(text = { Text("Hide from other galleries") }, leadingIcon = { Icon(Icons.Rounded.PhonelinkLock, null, tint = LumoraColors.Accent) },
-                            onClick = { menu = false; onLumoraOnly(album) })
-                    }
-                    if (album.kind == AlbumSummary.Kind.LumoraOnly) {
-                        DropdownMenuItem(text = { Text("Show in other galleries") }, leadingIcon = { Icon(Icons.Rounded.Visibility, null, tint = LumoraColors.Teal) },
-                            onClick = { menu = false; onShowEverywhere(album) })
-                    }
-                    DropdownMenuItem(text = { Text("Hide in Lumora") }, leadingIcon = { Icon(Icons.Rounded.VisibilityOff, null, tint = LumoraColors.TextMuted) },
-                        onClick = { menu = false; onHide(album) })
-                    if (album.kind == AlbumSummary.Kind.Lumora) {
-                        DropdownMenuItem(text = { Text("Delete Lumora album", color = LumoraColors.Danger) },
+                        DropdownMenuItem(text = { Text("Remove album", color = LumoraColors.Danger) },
                             leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = LumoraColors.Danger) },
                             onClick = { menu = false; onDelete(album) })
                     }
@@ -1188,7 +1280,7 @@ private fun AlbumRow(
             val images = album.photos.size - videos
             Text(buildString {
                 append(if (videos == 0) "$images photos" else if (images == 0) "$videos videos" else "$images photos · $videos videos")
-                if (album.kind == AlbumSummary.Kind.LumoraOnly) append(" · Lumora-only")
+                if (album.kind == AlbumSummary.Kind.LumoraOnly) append(" · hidden from other galleries")
             }, color = LumoraColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
