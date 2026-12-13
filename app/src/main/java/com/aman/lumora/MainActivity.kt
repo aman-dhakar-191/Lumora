@@ -68,6 +68,10 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = android.graphics.Color.rgb(15, 17, 24)
         window.navigationBarColor = android.graphics.Color.rgb(15, 17, 24)
+        val secureScreenshots = getSharedPreferences("lumora_settings", MODE_PRIVATE)
+            .getBoolean("secure_screenshots", true)
+        if (secureScreenshots) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         PrivateSpaceStore.wipeLegacyPreviews(this)
         PrivateSpaceLock.forgetLegacyPin(this)
         setContent { LumoraTheme { LumoraApp() } }
@@ -127,6 +131,12 @@ private fun LumoraApp() {
     var homeAlbumMode by remember { mutableStateOf(settings.getString("home_album_mode", "all") ?: "all") }
     var homeAlbumId by remember { mutableStateOf(settings.getString("home_album_id", "") ?: "") }
     var photoDismissDirection by remember { mutableStateOf(settings.getString("photo_dismiss_direction", "down") ?: "down") }
+    var secureScreenshots by remember { mutableStateOf(settings.getBoolean("secure_screenshots", true)) }
+    SideEffect {
+        val window = (context as? FragmentActivity)?.window ?: return@SideEffect
+        if (secureScreenshots) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+    }
     val preferences = remember { context.getSharedPreferences("lumora_album_preferences", android.content.Context.MODE_PRIVATE) }
     val pinned = remember {
         mutableStateListOf<String>().apply {
@@ -336,6 +346,11 @@ private fun LumoraApp() {
                     homeAlbumId = homeAlbumId,
                     photoDismissDirection = photoDismissDirection,
                     onPhotoDismissDirectionChange = { photoDismissDirection = it; settings.edit().putString("photo_dismiss_direction", it).apply() },
+                    secureScreenshots = secureScreenshots,
+                    onSecureScreenshotsChange = {
+                        secureScreenshots = it
+                        settings.edit().putBoolean("secure_screenshots", it).apply()
+                    },
                     lumoraOnly = lib.lumoraOnly,
                     onModeChange = { homeAlbumMode = it; settings.edit().putString("home_album_mode", it).apply() },
                     onAlbumChange = { homeAlbumId = it; settings.edit().putString("home_album_id", it).apply() },
@@ -1154,6 +1169,8 @@ private fun SettingsScreen(
     homeAlbumId: String,
     photoDismissDirection: String,
     onPhotoDismissDirectionChange: (String) -> Unit,
+    secureScreenshots: Boolean,
+    onSecureScreenshotsChange: (Boolean) -> Unit,
     lumoraOnly: List<Library.LumoraOnlyFolder>,
     onModeChange: (String) -> Unit,
     onAlbumChange: (String) -> Unit,
@@ -1205,6 +1222,25 @@ private fun SettingsScreen(
         item { SettingsChoice("Swipe up", "Drag the photo upward to close", photoDismissDirection == "up") { onPhotoDismissDirectionChange("up") } }
         item { SettingsChoice("Swipe either way", "Drag up or down to close", photoDismissDirection == "both") { onPhotoDismissDirectionChange("both") } }
         item { SettingsChoice("Disabled", "Vertical dragging won't close the photo", photoDismissDirection == "off") { onPhotoDismissDirectionChange("off") } }
+        item { SectionLabel("Privacy", Modifier.padding(top = 12.dp)) }
+        item {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
+                    .clickable { onSecureScreenshotsChange(!secureScreenshots) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Block screenshots", color = LumoraColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (secureScreenshots) "Enabled across Lumora, including Private Space and photo viewers."
+                        else "Screenshots and screen recording are allowed across Lumora, including Private Space.",
+                        color = LumoraColors.TextSecondary, fontSize = 12.sp
+                    )
+                }
+                Switch(checked = secureScreenshots, onCheckedChange = onSecureScreenshotsChange)
+            }
+        }
         item { SectionLabel("Lumora-only folders", Modifier.padding(top = 12.dp)) }
         if (lumoraOnly.isEmpty()) {
             item {
