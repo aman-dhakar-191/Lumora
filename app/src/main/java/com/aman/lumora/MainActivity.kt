@@ -275,6 +275,22 @@ private fun LumoraApp() {
         PrivateSpaceScreen(
             hiddenAlbums = hiddenAlbums,
             onUnhide = { key -> updateLibrary { it.unhide(key) } },
+            onRestoreToLumora = { privateAlbum, restoredUris ->
+                scope.launch {
+                    refresh()
+                    val restoredKeys = photos.filter { it.uri in restoredUris }.map { it.key }
+                    if (restoredKeys.size == restoredUris.size) {
+                        updateLibrary { current ->
+                            val sourceId = privateAlbum.sourceLumoraAlbumId
+                            if (sourceId != null && current.albums.any { it.id == sourceId }) current.addTo(sourceId, restoredKeys)
+                            else current.createAlbum(privateAlbum.name, restoredKeys).first
+                        }
+                        toast("${restoredKeys.size} items restored to Lumora in ${privateAlbum.name}.")
+                    } else {
+                        toast("Files were restored, but Lumora couldn't match every item. The files remain in Pictures/Lumora or Movies/Lumora.")
+                    }
+                }
+            },
             onClose = { privateOpen = false }
         )
         return
@@ -481,7 +497,8 @@ private fun LumoraApp() {
                                 encryptProgressFraction = 0f
                                 try {
                                     val result = withContext(Dispatchers.IO) {
-                                        PrivateSpaceStore(context).importGalleryAlbum(album.name, album.photos) { done, total, phase ->
+                                        PrivateSpaceStore(context).importGalleryAlbum(album.name, album.photos,
+                                            sourceLumoraAlbumId = album.key.removePrefix("lumora:").takeIf { album.kind == AlbumSummary.Kind.Lumora }) { done, total, phase ->
                                             encryptProgress = "$phase ${minOf(done + 1, total)} of $total"
                                             encryptProgressFraction = done / total.coerceAtLeast(1).toFloat()
                                         }
@@ -512,7 +529,8 @@ private fun LumoraApp() {
                                 try {
                                     val store = PrivateSpaceStore(context)
                                     val result = withContext(Dispatchers.IO) {
-                                        store.importGalleryAlbum(album.name, album.photos) { done, total, phase ->
+                                        store.importGalleryAlbum(album.name, album.photos,
+                                            sourceLumoraAlbumId = album.key.removePrefix("lumora:").takeIf { album.kind == AlbumSummary.Kind.Lumora }) { done, total, phase ->
                                             encryptProgress = "$phase ${minOf(done + 1, total)} of $total"
                                             encryptProgressFraction = done / total.coerceAtLeast(1).toFloat()
                                         }
@@ -522,6 +540,12 @@ private fun LumoraApp() {
                                         encryptProgress = "Removing originals ${done + 1} of $total"
                                         encryptProgressFraction = done / total.coerceAtLeast(1).toFloat()
                                     } }
+                                    if (outcome.kept == 0 && album.kind == AlbumSummary.Kind.Lumora) {
+                                        val sourceId = album.key.removePrefix("lumora:")
+                                        updateLibrary { it.deleteAlbum(sourceId) }
+                                        pinned.remove(album.key)
+                                        preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
+                                    }
                                     toast(if (outcome.kept == 0) "${result.album.itemCount} items encrypted and originals removed."
                                         else "${result.album.itemCount} items encrypted. ${outcome.deleted} originals removed; ${outcome.kept} kept because Android or the source provider blocked deletion.")
                                     encryptAlbumCandidate = null

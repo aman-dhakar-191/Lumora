@@ -4,6 +4,9 @@ import android.content.Context
 import android.media.MediaDataSource
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.os.Build
+import android.os.Environment
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import org.json.JSONArray
@@ -28,7 +31,7 @@ import javax.crypto.spec.GCMParameterSpec
  * no plaintext copy is written. Files from Lumora 1.x are upgraded in place after unlock.
  */
 class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWrapper = KeystoreKeyWrapper.shared) {
-    data class Album(val id: String, val name: String, val itemCount: Int, val videoCount: Int, val importedAt: Long)
+    data class Album(val id: String, val name: String, val itemCount: Int, val videoCount: Int, val importedAt: Long, val sourceLumoraAlbumId: String? = null)
 
     data class Item(
         val id: String,
@@ -62,7 +65,8 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
     fun albums(): List<Album> = readIndex().optJSONArray("albums").objects().map { item ->
         val photos = item.optJSONArray("photos").objects()
         Album(item.getString("id"), item.getString("name"), photos.size,
-            photos.count { isVideoName(it.optString("name")) }, item.optLong("importedAt"))
+            photos.count { isVideoName(it.optString("name")) }, item.optLong("importedAt"),
+            item.optString("sourceLumoraAlbumId").takeIf { it.isNotBlank() })
     }.sortedByDescending { it.importedAt }
 
     fun items(albumId: String): List<Item> {
@@ -105,6 +109,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
     fun importGalleryAlbum(
         albumName: String,
         photos: List<GalleryPhoto>,
+        sourceLumoraAlbumId: String? = null,
         onProgress: (done: Int, total: Int, phase: String) -> Unit = { _, _, _ -> }
     ): ImportResult {
         require(photos.isNotEmpty()) { "This album has no media to encrypt" }
@@ -148,12 +153,13 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
             val importedAt = System.currentTimeMillis()
             val index = readIndex()
             val albums = index.optJSONArray("albums") ?: JSONArray()
-            albums.put(JSONObject().put("id", albumId).put("name", albumName).put("importedAt", importedAt).put("photos", entries))
+            albums.put(JSONObject().put("id", albumId).put("name", albumName).put("importedAt", importedAt)
+                .put("sourceLumoraAlbumId", sourceLumoraAlbumId ?: "").put("photos", entries))
             index.put("albums", albums)
             writeIndex(index)
             val saved = items(albumId)
             check(saved.size == verified.size) { "The encrypted album didn't save correctly" }
-            val album = Album(albumId, albumName, saved.size, saved.count { it.isVideo }, importedAt)
+            val album = Album(albumId, albumName, saved.size, saved.count { it.isVideo }, importedAt, sourceLumoraAlbumId)
             return ImportResult(album, verified, albumName, Uri.EMPTY)
         } catch (error: Throwable) {
             albumDir.deleteRecursively()
@@ -332,6 +338,78 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
         val removed = failed == 0
         if (removed) deleteAlbum(albumId)
         return DecryptResult(restored, failed, removed)
+    }
+
+    /** Restore into the shared media library; keep encryption unless every file verifies. */
+    fun restoreAlbumToMediaStore(albumId: String, onProgress: (Int, Int) -> Unit = { _, _ -> }): Pair<Album, List<Uri>> {
+        val album = albums().firstOrNull { it.id == albumId } ?: error("Encrypted album not found")
+        val list = items(albumId)
+        require(list.isNotEmpty()) { "This album has nothing to restore" }
+        val restored = mutableListOf<Uri>()
+        try {
+            list.forEachIndexed { index, item ->
+                onProgress(index, list.size)
+                val extension = item.name.substringAfterLast('.', "").lowercase()
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+                    ?: if (item.isVideo) "video/*" else "image/*"
+                val collection = if (item.isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                val relativePath = (if (item.isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES) +
+                    "/Lumora/" + album.name.replace('/', '_').ifBlank { "Restored" } + "/"
+                val values = android.content.ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, item.name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                }
+                val uri = context.contentResolver.insert(collection, values) ?: error("Couldn't create " + item.name + " in the media library")
+                restored += uri
+                val digest = MessageDigest.getInstance("SHA-256")
+                var length = 0L
+                context.contentResolver.openOutputStream(uri, "w")?.use { out ->
+                    if (SecureMediaFormat.isCurrentFormat(item.file)) {
+                        SecureMediaFormat.Reader(item.file, wrapper).use { reader ->
+                            for (segment in 0 until reader.segmentCount) {
+                                val bytes = reader.segment(segment)
+                                out.write(bytes); digest.update(bytes); length += bytes.size
+                            }
+                        }
+                    } else {
+                        legacyStream(item.file).use { input ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                out.write(buffer, 0, count); digest.update(buffer, 0, count); length += count
+                            }
+                        }
+                    }
+                } ?: error("Couldn't write " + item.name)
+                val expected = item.sha256 ?: digest.digest().toHex()
+                val check = MessageDigest.getInstance("SHA-256")
+                var readLength = 0L
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        check.update(buffer, 0, count); readLength += count
+                    }
+                } ?: error("Couldn't verify " + item.name)
+                check(readLength == length && check.digest().toHex() == expected) { item.name + " failed restore verification" }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    context.contentResolver.update(uri, android.content.ContentValues().apply {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }, null, null)
+                }
+            }
+            deleteAlbum(albumId)
+            return album to restored
+        } catch (error: Throwable) {
+            restored.forEach { runCatching { context.contentResolver.delete(it, null, null) } }
+            throw error
+        }
     }
 
     private fun restore(item: Item, target: DocumentFile): Boolean {
