@@ -316,10 +316,10 @@ private fun LumoraApp() {
                     photoCount = timeline.size,
                     loading = loading,
                     photoFilter = if (showAlbumVideos) "Videos" else "Home",
-                    videoCount = videoCount,
+                    videoCount = if (showAlbumVideos) albumVideos.size else videoCount,
                     searchOpen = searchOpen,
                     search = search,
-                    canSearch = hasAccess && tab != Tab.Settings && (tab == Tab.Photos || openAlbum != null),
+                    canSearch = hasAccess && tab != Tab.Settings && (tab == Tab.Photos || openAlbum != null || showAlbumVideos),
                     onSearchToggle = { searchOpen = !searchOpen; if (!searchOpen) search = "" },
                     onSearchChange = { search = it },
                     onBack = { if (showAlbumVideos) showAlbumVideos = false else if (mediaFilter != "Home") mediaFilter = "Home" else openAlbumKey = null; search = ""; searchOpen = false },
@@ -612,7 +612,7 @@ private fun Header(
 ) {
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if ((album != null && tab == Tab.Albums) || (tab == Tab.Photos && photoFilter != "Home")) {
+            if ((album != null && tab == Tab.Albums) || (tab == Tab.Photos && photoFilter != "Home") || (tab == Tab.Albums && photoFilter == "Videos")) {
                 IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Back", tint = LumoraColors.TextPrimary) }
             } else Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -621,6 +621,7 @@ private fun Header(
                     when {
                         tab == Tab.Settings -> "Settings"
                         album != null -> album.name
+                        tab == Tab.Albums && photoFilter == "Videos" -> "Videos"
                         tab == Tab.Albums -> "Albums"
                         tab == Tab.Photos && photoFilter == "All" -> "All photos"
                         tab == Tab.Photos && photoFilter == "Videos" -> "Videos"
@@ -634,7 +635,7 @@ private fun Header(
                         tab == Tab.Settings -> "Make Lumora yours"
                         album != null -> album.photos.size.let { "$it item${if (it == 1) "" else "s"}" } +
                             if (album.kind == AlbumSummary.Kind.LumoraOnly) " · Lumora-only" else ""
-                        tab == Tab.Photos && photoFilter == "Videos" -> "$videoCount videos"
+                        (tab == Tab.Photos || tab == Tab.Albums) && photoFilter == "Videos" -> "$videoCount videos"
                         tab == Tab.Photos && photoFilter == "All" -> "$photoCount items"
                         loading && photoCount == 0 -> "Finding your photos…"
                         else -> "$photoCount items"
