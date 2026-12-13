@@ -350,53 +350,41 @@ private fun LumoraApp() {
                     }
                 )
                 tab == Tab.Photos -> {
-                    if (mediaFilter == "Home") {
-                        val allHomeAlbums = visibleLumoraAlbums + visibleDeviceAlbums
-                        GalleryHomeScreen(
-                            photos = timeline,
-                            pinnedAlbums = allHomeAlbums.filter { it.key in pinned },
-                            albums = allHomeAlbums.filterNot { it.key in pinned },
-                            videoAccess = videoAccess,
-                            onOpenAll = { mediaFilter = "All"; selected.clear() },
-                            onOpenVideos = { selected.clear(); mediaFilter = "Videos" },
-                            onOpenAlbum = { openAlbumKey = it.key; tab = Tab.Albums },
-                            onTogglePin = { album ->
-                                if (album.key in pinned) pinned.remove(album.key) else pinned.add(album.key)
-                                preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
-                            },
-                            onRequestVideoAccess = {
-                                if (Build.VERSION.SDK_INT >= 33) videoPermissionLauncher.launch(Manifest.permission.READ_MEDIA_VIDEO)
-                                else permissionLauncher.launch(permissions)
+                    Column(Modifier.fillMaxSize()) {
+                        if (mediaFilter == "Videos" && !videoAccess) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text("Video access is limited. Allow access to show all videos.",
+                                    color = LumoraColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    if (Build.VERSION.SDK_INT >= 33) videoPermissionLauncher.launch(Manifest.permission.READ_MEDIA_VIDEO)
+                                    else permissionLauncher.launch(permissions)
+                                }) { Text("Allow") }
                             }
-                        )
-                    } else {
-                        Column(Modifier.fillMaxSize()) {
-                            if (mediaFilter == "Videos" && !videoAccess) {
-                                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Video access is limited. Allow access to show all videos.",
-                                        color = LumoraColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                                    TextButton(onClick = {
-                                        if (Build.VERSION.SDK_INT >= 33) videoPermissionLauncher.launch(Manifest.permission.READ_MEDIA_VIDEO)
-                                        else permissionLauncher.launch(permissions)
-                                    }) { Text("Allow") }
-                                }
-                            }
-                            PhotoGrid(filteredHomePhotos, selected, loading, grouped = search.isBlank(),
-                                emptyText = when {
-                                    mediaFilter == "Videos" && !videoAccess -> "Allow video access to see your videos."
-                                    mediaFilter == "Videos" -> "No videos found on this device."
-                                    search.isNotBlank() -> "No media match \"$search\""
-                                    else -> "No media found"
-                                },
-                                onOpen = { openPhoto(filteredHomePhotos, it) }, onLongPress = ::toggle)
                         }
+                        PhotoGrid(filteredHomePhotos, selected, loading, grouped = search.isBlank(),
+                            emptyText = when {
+                                mediaFilter == "Videos" && !videoAccess -> "Allow video access to see your videos."
+                                mediaFilter == "Videos" -> "No videos found on this device."
+                                search.isNotBlank() -> "No media match \"$search\""
+                                else -> "No media found"
+                            },
+                            onOpen = { openPhoto(filteredHomePhotos, it) }, onLongPress = ::toggle)
                     }
                 }
                 openAlbum != null -> PhotoGrid(openAlbumPhotos, selected, loading, grouped = false,
                     emptyText = if (openAlbum.kind == AlbumSummary.Kind.Lumora) "Select photos in Photos, then tap Add to album" else "This album is empty",
                     onOpen = { openPhoto(openAlbumPhotos, it) }, onLongPress = ::toggle)
                 else -> AlbumsScreen(
+                    photos = timeline,
+                    videoAccess = videoAccess,
+                    pinnedAlbums = (visibleLumoraAlbums + visibleDeviceAlbums).filter { it.key in pinned },
+                    onOpenAll = { tab = Tab.Photos; mediaFilter = "All"; selected.clear() },
+                    onOpenVideos = { tab = Tab.Photos; mediaFilter = "Videos"; selected.clear() },
+                    onRequestVideoAccess = {
+                        if (Build.VERSION.SDK_INT >= 33) videoPermissionLauncher.launch(Manifest.permission.READ_MEDIA_VIDEO)
+                        else permissionLauncher.launch(permissions)
+                    },
                     lumoraAlbums = visibleLumoraAlbums,
                     deviceAlbums = visibleDeviceAlbums,
                     pinned = pinned,
@@ -923,6 +911,12 @@ private fun PhotoGrid(
 
 @Composable
 private fun AlbumsScreen(
+    photos: List<GalleryPhoto>,
+    videoAccess: Boolean,
+    pinnedAlbums: List<AlbumSummary>,
+    onOpenAll: () -> Unit,
+    onOpenVideos: () -> Unit,
+    onRequestVideoAccess: () -> Unit,
     lumoraAlbums: List<AlbumSummary>,
     deviceAlbums: List<AlbumSummary>,
     pinned: List<String>,
@@ -946,6 +940,46 @@ private fun AlbumsScreen(
         LazyVerticalGrid(columns = GridCells.Fixed(2), modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                val today = remember { SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date()) }
+                val memories = remember(photos, today) {
+                    photos.filter { photo ->
+                        val date = Date(photo.dateSeconds * 1000)
+                        SimpleDateFormat("MM-dd", Locale.getDefault()).format(date) == today &&
+                            SimpleDateFormat("yyyy", Locale.getDefault()).format(date) != SimpleDateFormat("yyyy", Locale.getDefault()).format(Date())
+                    }
+                }
+                Surface(color = LumoraColors.Surface, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.height(124.dp).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                            Text("On this day", color = LumoraColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(8.dp))
+                            Text(if (memories.isEmpty()) "No memories on this day. Check out other moments."
+                                else "${memories.size} memories from previous years",
+                                color = LumoraColors.TextSecondary, fontSize = 13.sp)
+                        }
+                        val cover = memories.firstOrNull() ?: photos.firstOrNull()
+                        if (cover != null) AsyncImage(cover.uri, null,
+                            Modifier.size(width = 112.dp, height = 88.dp).clip(RoundedCornerShape(14.dp)), contentScale = ContentScale.Crop)
+                    }
+                }
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Pinned", color = LumoraColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    Text("${pinnedAlbums.size + 2}", color = LumoraColors.TextSecondary, fontSize = 12.sp)
+                }
+            }
+            item { HomeShortcutCard("All photos", photos.size, Icons.Rounded.PhotoLibrary, photos.firstOrNull()?.uri, null, onOpenAll) }
+            item {
+                val videos = remember(photos) { photos.filter { it.isVideo } }
+                HomeShortcutCard("Videos", videos.size, Icons.Rounded.Videocam, videos.firstOrNull()?.uri,
+                    if (videoAccess) null else "Allow access", if (videoAccess) onOpenVideos else onRequestVideoAccess)
+            }
+            items(pinnedAlbums, key = { "album-shortcut:${it.key}" }) { album ->
+                HomeAlbumCard(album, onOpen = { onOpen(album) }, onTogglePin = { onTogglePin(album) })
+            }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 SectionLabel("Your albums") {
                     TextButton(onClick = onCreate) { Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("New album") }
