@@ -97,6 +97,7 @@ class HiddenSpaceStore(context: Context) {
                     .put("relativePath", relative.replace(File.separatorChar, '/'))
                     .put("mimeType", photo.mimeType)
                     .put("dateSeconds", photo.dateSeconds)
+                    .put("sourceUri", photo.uri.toString())
                     .put("storedPath", destination.relativeTo(albumDir).path.replace(File.separatorChar, '/')))
             }
             val data = readIndex()
@@ -110,6 +111,45 @@ class HiddenSpaceStore(context: Context) {
         } catch (error: Throwable) {
             albumDir.deleteRecursively()
             throw error
+        }
+    }
+
+    /**
+     * Only MediaStore sources whose current bytes still match the verified app-private copy
+     * may be offered to Android's delete confirmation. Changed sources are deliberately kept.
+     */
+    fun verifiedMediaStoreSources(albumId: String): List<Uri> {
+        val album = readIndex().optJSONArray("albums").objects().firstOrNull { it.optString("id") == albumId }
+            ?: return emptyList()
+        val dir = File(root, albumId)
+        return album.optJSONArray("items").objects().mapNotNull { item ->
+            val uri = Uri.parse(item.optString("sourceUri"))
+            if (uri.scheme != "content" || uri.authority != "media") return@mapNotNull null
+            val file = File(dir, item.optString("storedPath"))
+            if (!file.isFile || !file.canonicalPath.startsWith(dir.canonicalPath + File.separator)) return@mapNotNull null
+            runCatching {
+                val localDigest = MessageDigest.getInstance("SHA-256")
+                var localLength = 0L
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        localDigest.update(buffer, 0, count); localLength += count
+                    }
+                }
+                val sourceDigest = MessageDigest.getInstance("SHA-256")
+                var sourceLength = 0L
+                resolver.openInputStream(uri)?.use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        sourceDigest.update(buffer, 0, count); sourceLength += count
+                    }
+                } ?: return@runCatching false
+                localLength == sourceLength && localDigest.digest().toHex() == sourceDigest.digest().toHex()
+            }.getOrDefault(false).takeIf { it }?.let { uri }
         }
     }
 

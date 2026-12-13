@@ -65,6 +65,13 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
+private data class PendingHiddenMove(
+    val album: AlbumSummary,
+    val requestedUris: List<Uri>,
+    val allMediaStoreUris: List<Uri>,
+    val totalSourceCount: Int
+)
+
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -127,7 +134,7 @@ private fun LumoraApp() {
     var encryptAlbumCandidate by remember { mutableStateOf<AlbumSummary?>(null) }
     var privateSpaceChoiceCandidate by remember { mutableStateOf<AlbumSummary?>(null) }
     var visibilityAlbumCandidate by remember { mutableStateOf<AlbumSummary?>(null) }
-    var pendingHiddenMove by remember { mutableStateOf<AlbumSummary?>(null) }
+    var pendingHiddenMove by remember { mutableStateOf<PendingHiddenMove?>(null) }
     var encryptProgress by remember { mutableStateOf<String?>(null) }
     var encryptProgressFraction by remember { mutableFloatStateOf(0f) }
     var snackbar by remember { mutableStateOf<String?>(null) }
@@ -183,20 +190,32 @@ private fun LumoraApp() {
     }
     fun toast(message: String) { snackbar = message }
     val hiddenDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        val movedAlbum = pendingHiddenMove
+        val pending = pendingHiddenMove
         pendingHiddenMove = null
-        if (movedAlbum == null) return@rememberLauncherForActivityResult
+        if (pending == null) return@rememberLauncherForActivityResult
         scope.launch {
-            if (result.resultCode == Activity.RESULT_OK) {
-                if (movedAlbum.kind == AlbumSummary.Kind.Lumora) {
-                    val sourceId = movedAlbum.key.removePrefix("lumora:")
-                    updateLibrary { it.deleteAlbum(sourceId) }
-                    pinned.remove(movedAlbum.key)
-                    preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
+            val approved = result.resultCode == Activity.RESULT_OK
+            val deleted = if (approved) withContext(Dispatchers.IO) {
+                pending.requestedUris.count { uri ->
+                    runCatching {
+                        context.contentResolver.query(uri, arrayOf("_id"), null, null, null)?.use { it.moveToFirst() } ?: true
+                    }.getOrDefault(true).not()
                 }
-                toast("${movedAlbum.name} moved to Hidden Space. The originals were removed.")
-            } else {
-                toast("A verified copy is in Hidden Space, but the originals were kept because deletion wasn't approved.")
+            } else 0
+            val complete = approved && deleted == pending.allMediaStoreUris.size &&
+                pending.requestedUris.size == pending.allMediaStoreUris.size &&
+                pending.allMediaStoreUris.size == pending.totalSourceCount
+            if (complete && pending.album.kind == AlbumSummary.Kind.Lumora) {
+                val sourceId = pending.album.key.removePrefix("lumora:")
+                updateLibrary { it.deleteAlbum(sourceId) }
+                pinned.remove(pending.album.key)
+                preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
+            }
+            when {
+                complete -> toast("${pending.album.name} moved to Hidden Space. All originals were removed.")
+                approved && deleted > 0 -> toast("${pending.album.name} is in Hidden Space. $deleted originals were removed; the rest were kept.")
+                approved -> toast("A verified copy is in Hidden Space, but the originals were kept because they could not all be verified or deleted.")
+                else -> toast("A verified copy is in Hidden Space, but the originals were kept because deletion wasn't approved.")
             }
             refresh()
         }
@@ -521,20 +540,24 @@ private fun LumoraApp() {
                             var hiddenCopySaved = false
                             try {
                                 toast("Copying and verifying unencrypted files…")
-                                withContext(Dispatchers.IO) {
-                                    HiddenSpaceStore(context).importGalleryAlbum(album.name, album.photos)
+                                val hiddenStore = HiddenSpaceStore(context)
+                                val imported = withContext(Dispatchers.IO) {
+                                    hiddenStore.importGalleryAlbum(album.name, album.photos)
                                 }
                                 hiddenCopySaved = true
-                                val mediaUris = album.photos.map { it.uri }.distinct()
-                                val allMediaStore = mediaUris.isNotEmpty() && mediaUris.all { it.authority == "media" && it.scheme == "content" }
-                                if (Build.VERSION.SDK_INT >= 30 && allMediaStore) {
+                                val allSources = album.photos.map { it.uri }.distinct()
+                                val allMediaUris = allSources.filter { it.authority == "media" && it.scheme == "content" }
+                                val safeMediaUris = withContext(Dispatchers.IO) {
+                                    hiddenStore.verifiedMediaStoreSources(imported.id)
+                                }
+                                if (Build.VERSION.SDK_INT >= 30 && safeMediaUris.isNotEmpty()) {
                                     val request = withContext(Dispatchers.IO) {
-                                        android.provider.MediaStore.createDeleteRequest(context.contentResolver, mediaUris)
+                                        android.provider.MediaStore.createDeleteRequest(context.contentResolver, safeMediaUris)
                                     }
-                                    pendingHiddenMove = album
+                                    pendingHiddenMove = PendingHiddenMove(album, safeMediaUris, allMediaUris, allSources.size)
                                     hiddenDeleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
                                 } else {
-                                    toast("Verified files are in Hidden Space, but the originals were kept because Android deletion approval isn't available for every source item.")
+                                    toast("Verified files are in Hidden Space, but originals were kept because Android couldn't safely approve deletion for these source files.")
                                 }
                             } catch (error: Throwable) {
                                 toast(if (hiddenCopySaved) "Verified files are in Hidden Space, but the originals were kept. ${error.message ?: "Android couldn't remove them."}"
