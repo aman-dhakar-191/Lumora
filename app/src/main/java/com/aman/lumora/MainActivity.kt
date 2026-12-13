@@ -167,6 +167,21 @@ private fun LumoraApp() {
         hasAccess = hasMediaAccess()
         videoAccess = hasVideoAccess()
     }
+
+    suspend fun refresh() {
+        loading = true
+        val loaded = library ?: withContext(Dispatchers.IO) { libraryStore.load() }.also { library = it }
+        photos = withContext(Dispatchers.IO) { loadPhotos(context, loaded.lumoraOnly, loaded.pickedMedia) }
+        loading = false
+    }
+    LaunchedEffect(hasAccess, videoAccess) { if (hasAccess) refresh() }
+
+    fun updateLibrary(change: (Library) -> Library) {
+        val next = change(library ?: Library())
+        library = next
+        scope.launch(Dispatchers.IO) { libraryStore.save(next) }
+    }
+    fun toast(message: String) { snackbar = message }
     val hiddenDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val movedAlbum = pendingHiddenMove
         pendingHiddenMove = null
@@ -186,21 +201,6 @@ private fun LumoraApp() {
             refresh()
         }
     }
-
-    suspend fun refresh() {
-        loading = true
-        val loaded = library ?: withContext(Dispatchers.IO) { libraryStore.load() }.also { library = it }
-        photos = withContext(Dispatchers.IO) { loadPhotos(context, loaded.lumoraOnly, loaded.pickedMedia) }
-        loading = false
-    }
-    LaunchedEffect(hasAccess, videoAccess) { if (hasAccess) refresh() }
-
-    fun updateLibrary(change: (Library) -> Library) {
-        val next = change(library ?: Library())
-        library = next
-        scope.launch(Dispatchers.IO) { libraryStore.save(next) }
-    }
-    fun toast(message: String) { snackbar = message }
     LaunchedEffect(snackbar) { snackbar?.let { snackbarHost.showSnackbar(it); snackbar = null } }
 
     // Private Space locks and closes whenever Lumora leaves the screen, except while it is showing
@@ -518,11 +518,13 @@ private fun LumoraApp() {
                     TextButton(onClick = {
                         privateSpaceChoiceCandidate = null
                         scope.launch {
+                            var hiddenCopySaved = false
                             try {
                                 toast("Copying and verifying unencrypted files…")
                                 withContext(Dispatchers.IO) {
                                     HiddenSpaceStore(context).importGalleryAlbum(album.name, album.photos)
                                 }
+                                hiddenCopySaved = true
                                 val mediaUris = album.photos.map { it.uri }.distinct()
                                 val allMediaStore = mediaUris.isNotEmpty() && mediaUris.all { it.authority == "media" && it.scheme == "content" }
                                 if (Build.VERSION.SDK_INT >= 30 && allMediaStore) {
@@ -535,7 +537,8 @@ private fun LumoraApp() {
                                     toast("Verified files are in Hidden Space, but the originals were kept because Android deletion approval isn't available for every source item.")
                                 }
                             } catch (error: Throwable) {
-                                toast(error.message ?: "Moving to Hidden Space failed. Originals were not changed.")
+                                toast(if (hiddenCopySaved) "Verified files are in Hidden Space, but the originals were kept. ${error.message ?: "Android couldn't remove them."}"
+                                    else error.message ?: "Moving to Hidden Space failed. Originals were not changed.")
                             }
                         }
                     }) { Text("Hidden, not encrypted") }
