@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -72,6 +73,12 @@ private data class PendingEncryptedMove(
     val totalSourceCount: Int,
     val directDeleted: Int,
     val directKept: Int
+)
+
+private data class PendingSharedAlbumPublish(
+    val album: AlbumSummary,
+    val originalUris: List<Uri>,
+    val originalCount: Int
 )
 
 private data class PendingHiddenMove(
@@ -144,6 +151,8 @@ private fun LumoraApp() {
     var privateSpaceChoiceCandidate by remember { mutableStateOf<AlbumSummary?>(null) }
     var visibilityAlbumCandidate by remember { mutableStateOf<AlbumSummary?>(null) }
     var pendingHiddenMove by remember { mutableStateOf<PendingHiddenMove?>(null) }
+    var pendingSharedAlbumPublish by remember { mutableStateOf<PendingSharedAlbumPublish?>(null) }
+    var sharedAlbumBusy by remember { mutableStateOf(false) }
     var pendingEncryptedMove by remember { mutableStateOf<PendingEncryptedMove?>(null) }
     var encryptProgress by remember { mutableStateOf<String?>(null) }
     var encryptProgressFraction by remember { mutableFloatStateOf(0f) }
@@ -199,6 +208,28 @@ private fun LumoraApp() {
         scope.launch(Dispatchers.IO) { libraryStore.save(next) }
     }
     fun toast(message: String) { snackbar = message }
+    val sharedAlbumDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val pending = pendingSharedAlbumPublish
+        pendingSharedAlbumPublish = null
+        if (pending == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val deleted = if (result.resultCode == Activity.RESULT_OK) withContext(Dispatchers.IO) {
+                pending.originalUris.count { uri ->
+                    runCatching {
+                        context.contentResolver.query(uri, arrayOf("_id"), null, null, null)?.use { it.moveToFirst() } ?: true
+                    }.getOrDefault(true).not()
+                }
+            } else 0
+            val remaining = pending.originalCount - deleted
+            toast(if (remaining == 0 && deleted > 0) {
+                "${pending.album.name} is now a shared folder. Originals moved successfully."
+            } else {
+                "${pending.album.name} is available in other apps. $remaining original ${if (remaining == 1) "file was" else "files were"} kept."
+            })
+            refresh()
+        }
+    }
+
     val hiddenDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val pending = pendingHiddenMove
         pendingHiddenMove = null
@@ -277,15 +308,18 @@ private fun LumoraApp() {
     // ---- Derived album data -------------------------------------------------------------------
     val lib = library ?: Library()
     val photoByKey = remember(photos) { photos.associateBy { it.key } }
-    val deviceAlbums = remember(photos, lib.lumoraOnly) {
+    val deviceAlbums = remember(photos, lib.lumoraOnly, lib.albums) {
         val lumoraOnlyKeys = lib.lumoraOnly.map { it.key }.toSet()
-        photos.groupBy { it.albumKey }.map { (key, items) ->
-            AlbumSummary(key, items.first().albumName, items,
-                if (key in lumoraOnlyKeys) AlbumSummary.Kind.LumoraOnly else AlbumSummary.Kind.Device, items.first().folderPath)
-        }
+        val managedSharedPaths = lib.albums.mapNotNull { it.sharedFolderPath?.trim('/')?.lowercase() }.toSet()
+        photos.filterNot { it.folderPath.trim('/').lowercase() in managedSharedPaths }
+            .groupBy { it.albumKey }.map { (key, items) ->
+                AlbumSummary(key, items.first().albumName, items,
+                    if (key in lumoraOnlyKeys) AlbumSummary.Kind.LumoraOnly else AlbumSummary.Kind.Device, items.first().folderPath)
+            }
     }
     val lumoraAlbums = remember(photoByKey, lib.albums) {
-        lib.albums.map { album -> AlbumSummary(album.key, album.name, album.items.mapNotNull { photoByKey[it] }, AlbumSummary.Kind.Lumora) }
+        lib.albums.map { album -> AlbumSummary(album.key, album.name, album.items.mapNotNull { photoByKey[it] },
+            AlbumSummary.Kind.Lumora, album.sharedFolderPath.orEmpty()) }
     }
     val allAlbums = deviceAlbums + lumoraAlbums
     val hiddenKeys = lib.hidden
@@ -614,8 +648,12 @@ private fun LumoraApp() {
 
     visibilityAlbumCandidate?.let { album ->
         val showInLumora = album.key !in lib.hidden
-        val canControlOtherGallery = album.kind != AlbumSummary.Kind.Lumora
-        val showInOtherGalleries = album.kind == AlbumSummary.Kind.Device
+        val canControlOtherGallery = album.kind != AlbumSummary.Kind.Lumora || album.folderPath.isNotBlank()
+        val showInOtherGalleries = when (album.kind) {
+            AlbumSummary.Kind.Device -> true
+            AlbumSummary.Kind.LumoraOnly -> false
+            AlbumSummary.Kind.Lumora -> album.folderPath.isNotBlank() && !SharedAlbumFolders.isHiddenFromOtherApps(context, album.folderPath)
+        }
         AlertDialog(
             onDismissRequest = { visibilityAlbumCandidate = null },
             title = { Text("Visibility · ${album.name}") },
@@ -635,30 +673,79 @@ private fun LumoraApp() {
                         Column(Modifier.weight(1f)) {
                             Text("Show in other gallery apps", color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium)
                             Text(
-                                if (canControlOtherGallery) "Controls the .nomedia marker for this device folder. Nothing is moved."
-                                else "This is a Lumora-only album, not a device folder. Its original files keep their existing visibility.",
+                                if (album.kind == AlbumSummary.Kind.Lumora && album.folderPath.isBlank())
+                                    "Creates a shared Pictures/Lumora folder and moves verified media there so other apps and WhatsApp can pick it."
+                                else "Controls whether this shared folder is visible to other gallery apps. Media stays in this folder.",
                                 color = LumoraColors.TextSecondary, fontSize = 12.sp
                             )
                         }
                         Switch(
                             checked = showInOtherGalleries,
-                            enabled = canControlOtherGallery && (album.kind == AlbumSummary.Kind.Device || album.kind == AlbumSummary.Kind.LumoraOnly),
+                            enabled = !sharedAlbumBusy,
                             onCheckedChange = { show ->
                                 visibilityAlbumCandidate = null
-                                if (show) {
-                                    val folder = lib.lumoraOnly.firstOrNull { it.key == album.key }
-                                    if (folder == null) toast("Lumora couldn't find that folder's visibility setting.")
-                                    else scope.launch {
-                                        val ok = withContext(Dispatchers.IO) { LumoraOnlyFolders.disable(context, folder) }
-                                        if (ok) {
-                                            updateLibrary { it.copy(lumoraOnly = it.lumoraOnly - folder) }
-                                            toast("${folder.name} is visible in other gallery apps again.")
-                                            refresh()
-                                        } else toast("Lumora couldn't reach that folder. Check it still exists.")
+                                when (album.kind) {
+                                    AlbumSummary.Kind.Lumora -> {
+                                        if (album.folderPath.isBlank() && show) {
+                                            scope.launch {
+                                                sharedAlbumBusy = true
+                                                try {
+                                                    toast("Creating shared folder and verifying media…")
+                                                    val result = withContext(Dispatchers.IO) { SharedAlbumFolders.publish(context, album) }
+                                                    updateLibrary { current ->
+                                                        current.copy(albums = current.albums.map { item ->
+                                                            if (item.id == album.key.removePrefix("lumora:"))
+                                                                item.copy(items = result.photos.map { it.key }, sharedFolderPath = result.relativePath)
+                                                            else item
+                                                        })
+                                                    }
+                                                    refresh()
+                                                    if (Build.VERSION.SDK_INT >= 30 && result.deletableSources.isNotEmpty()) {
+                                                        val request = withContext(Dispatchers.IO) {
+                                                            MediaStore.createDeleteRequest(context.contentResolver, result.deletableSources)
+                                                        }
+                                                        pendingSharedAlbumPublish = PendingSharedAlbumPublish(album, result.deletableSources, result.originalCount)
+                                                        sharedAlbumDeleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                                                    } else {
+                                                        toast("${album.name} is now available to other apps. Originals were kept because Android doesn't support approved removal for these files on this version.")
+                                                    }
+                                                } catch (error: Throwable) {
+                                                    toast(error.message ?: "Couldn't create the shared album folder. Original files were not changed.")
+                                                } finally { sharedAlbumBusy = false }
+                                            }
+                                        } else if (album.folderPath.isNotBlank()) {
+                                            scope.launch {
+                                                sharedAlbumBusy = true
+                                                val ok = withContext(Dispatchers.IO) {
+                                                    SharedAlbumFolders.setVisibleToOtherApps(context, album.folderPath, show)
+                                                }
+                                                toast(if (ok) {
+                                                    if (show) "Album is visible in other gallery apps." else "Album is hidden from other gallery apps."
+                                                } else "Lumora couldn't update this folder's visibility.")
+                                                sharedAlbumBusy = false
+                                            }
+                                        }
                                     }
-                                } else {
-                                    if (Build.VERSION.SDK_INT < 29 || album.folderPath.isBlank()) toast("This album's folder can't be hidden from other galleries on this phone.")
-                                    else lumoraOnlyCandidate = album
+                                    AlbumSummary.Kind.Device -> {
+                                        if (!show) {
+                                            if (Build.VERSION.SDK_INT < 29 || album.folderPath.isBlank()) toast("This folder can't be hidden on this Android version.")
+                                            else lumoraOnlyCandidate = album
+                                        }
+                                    }
+                                    AlbumSummary.Kind.LumoraOnly -> {
+                                        if (show) {
+                                            val folder = lib.lumoraOnly.firstOrNull { it.key == album.key }
+                                            if (folder == null) toast("Lumora couldn't find that folder's visibility setting.")
+                                            else scope.launch {
+                                                val ok = withContext(Dispatchers.IO) { LumoraOnlyFolders.disable(context, folder) }
+                                                if (ok) {
+                                                    updateLibrary { it.copy(lumoraOnly = it.lumoraOnly - folder) }
+                                                    toast("${folder.name} is visible in other gallery apps again.")
+                                                    refresh()
+                                                } else toast("Lumora couldn't reach that folder. Check it still exists.")
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         )
