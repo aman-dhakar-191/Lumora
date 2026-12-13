@@ -282,7 +282,8 @@ private fun LumoraApp() {
                     if (restoredKeys.size == restoredUris.size) {
                         updateLibrary { current ->
                             val sourceId = privateAlbum.sourceLumoraAlbumId
-                            if (sourceId != null && current.albums.any { it.id == sourceId }) current.addTo(sourceId, restoredKeys)
+                            val existing = current.albums.firstOrNull { it.id == sourceId || it.name.equals(privateAlbum.name, ignoreCase = true) }
+                            if (existing != null) current.addTo(existing.id, restoredKeys)
                             else current.createAlbum(privateAlbum.name, restoredKeys).first
                         }
                         toast("${restoredKeys.size} items restored to Lumora in ${privateAlbum.name}.")

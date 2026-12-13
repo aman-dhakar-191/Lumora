@@ -397,10 +397,8 @@ private fun UnlockedPrivateSpace(
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
                             onClick = { menu = false; renameTarget = album })
-                        if (album.sourceLumoraAlbumId != null) {
-                            DropdownMenuItem(text = { Text("Restore to Lumora") }, leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null) },
-                                enabled = progress == null, onClick = { menu = false; restoreConfirm = album })
-                        }
+                        DropdownMenuItem(text = { Text("Restore to Lumora") }, leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null) },
+                            enabled = progress == null, onClick = { menu = false; restoreConfirm = album })
                         DropdownMenuItem(text = { Text("Decrypt to folder") }, leadingIcon = { Icon(Icons.Rounded.LockOpen, null) },
                             enabled = progress == null, onClick = { menu = false; decryptConfirm = album })
                         DropdownMenuItem(text = { Text("Delete for good", color = LumoraColors.Danger) },
