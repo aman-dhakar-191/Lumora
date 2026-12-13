@@ -50,7 +50,7 @@ data class Library(
     data class PickedMedia(val uri: String, val name: String, val mimeType: String, val dateSeconds: Long) {
         val key get() = "picked:$uri"
     }
-    data class LumoraAlbum(val id: String, val name: String, val createdAt: Long, val items: List<String>) {
+    data class LumoraAlbum(val id: String, val name: String, val createdAt: Long, val items: List<String>, val sharedFolderPath: String? = null) {
         val key get() = "lumora:$id"
     }
     data class LumoraOnlyFolder(val treeUri: String, val name: String, val folderPath: String) {
@@ -86,7 +86,7 @@ class LibraryStore(context: Context, private val wrapper: KeyWrapper = KeystoreK
             Library(
                 albums = json.optJSONArray("albums").objects().map { a ->
                     Library.LumoraAlbum(a.getString("id"), a.getString("name"), a.optLong("createdAt"),
-                        a.optJSONArray("items").strings())
+                        a.optJSONArray("items").strings(), a.optString("sharedFolderPath").takeIf { it.isNotBlank() })
                 },
                 hidden = json.optJSONArray("hidden").strings().toSet(),
                 lumoraOnly = json.optJSONArray("lumoraOnly").objects().map { f ->
@@ -109,7 +109,7 @@ class LibraryStore(context: Context, private val wrapper: KeyWrapper = KeystoreK
             .put("albums", JSONArray().apply {
                 library.albums.forEach { a ->
                     put(JSONObject().put("id", a.id).put("name", a.name).put("createdAt", a.createdAt)
-                        .put("items", JSONArray(a.items)))
+                        .put("items", JSONArray(a.items)).put("sharedFolderPath", a.sharedFolderPath ?: ""))
                 }
             })
             .put("hidden", JSONArray(library.hidden.toList()))
