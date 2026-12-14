@@ -40,10 +40,9 @@ data class AlbumSummary(
     val lastUpdated: Long get() = photos.maxOfOrNull { it.dateSeconds } ?: 0L
 }
 
-/** Lumora's own albums, hidden albums and Lumora-only folders, saved encrypted on the device. */
+/** Lumora's own albums and hidden (Lumora-only) folders, saved encrypted on the device. */
 data class Library(
     val albums: List<LumoraAlbum> = emptyList(),
-    val hidden: Set<String> = emptySet(),
     val lumoraOnly: List<LumoraOnlyFolder> = emptyList(),
     val pickedMedia: List<PickedMedia> = emptyList()
 ) {
@@ -62,13 +61,11 @@ data class Library(
         return copy(albums = albums + album) to album
     }
     fun renameAlbum(id: String, name: String) = copy(albums = albums.map { if (it.id == id) it.copy(name = name.trim().take(80)) else it })
-    fun deleteAlbum(id: String) = copy(albums = albums.filterNot { it.id == id }, hidden = hidden - "lumora:$id")
+    fun deleteAlbum(id: String) = copy(albums = albums.filterNot { it.id == id })
     fun addTo(id: String, keys: Collection<String>) =
         copy(albums = albums.map { if (it.id == id) it.copy(items = (it.items + keys).distinct()) else it })
     fun removeFrom(id: String, keys: Collection<String>) =
         copy(albums = albums.map { if (it.id == id) it.copy(items = it.items - keys.toSet()) else it })
-    fun hide(key: String) = copy(hidden = hidden + key)
-    fun unhide(key: String) = copy(hidden = hidden - key)
 }
 
 /**
@@ -88,7 +85,7 @@ class LibraryStore(context: Context, private val wrapper: KeyWrapper = KeystoreK
                     Library.LumoraAlbum(a.getString("id"), a.getString("name"), a.optLong("createdAt"),
                         a.optJSONArray("items").strings())
                 },
-                hidden = json.optJSONArray("hidden").strings().toSet(),
+                // The old "hide in Lumora only" list is retired: those albums show in Lumora again.
                 lumoraOnly = json.optJSONArray("lumoraOnly").objects().map { f ->
                     Library.LumoraOnlyFolder(f.getString("treeUri"), f.getString("name"), f.optString("folderPath"))
                 },
@@ -112,7 +109,6 @@ class LibraryStore(context: Context, private val wrapper: KeyWrapper = KeystoreK
                         .put("items", JSONArray(a.items)))
                 }
             })
-            .put("hidden", JSONArray(library.hidden.toList()))
             .put("lumoraOnly", JSONArray().apply {
                 library.lumoraOnly.forEach { put(JSONObject().put("treeUri", it.treeUri).put("name", it.name).put("folderPath", it.folderPath)) }
             })
