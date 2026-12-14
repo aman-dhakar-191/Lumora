@@ -254,6 +254,33 @@ object LumoraOnlyFolders {
         return DocumentsContract.getTreeDocumentId(treeUri).substringAfter(':', "").trim('/')
     }
 
+    /** True when Lumora has All files access, so it can hide a folder without the folder picker. */
+    fun hasAllFilesAccess(): Boolean = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()
+
+    /** Hides the album's folder directly, using All files access. */
+    fun enableDirect(context: Context, album: AlbumSummary): Outcome {
+        val directory = resolveFolder(album.folderPath)
+            ?: return Outcome.Failed("Lumora couldn't find the \"${album.folderPath.trim('/')}\" folder.")
+        val marker = File(directory, ".nomedia")
+        if (!marker.exists() && !runCatching { marker.createNewFile() }.getOrDefault(false)) {
+            return Outcome.Failed("Android didn't let Lumora mark that folder.")
+        }
+        scanDirectory(context, directory)
+        val relative = directory.absolutePath.removePrefix(Environment.getExternalStorageDirectory().absolutePath).trim('/')
+        return Outcome.Done(Library.LumoraOnlyFolder(Uri.fromFile(directory).toString(), album.name, relative))
+    }
+
+    /** Finds the folder on disk; album paths are stored lower-case, so match each part case-insensitively. */
+    private fun resolveFolder(folderPath: String): File? {
+        val parts = folderPath.trim('/').split('/').filter { it.isNotBlank() }
+        if (parts.isEmpty()) return null
+        var current = Environment.getExternalStorageDirectory()
+        for (part in parts) {
+            current = current.listFiles()?.firstOrNull { it.isDirectory && it.name.equals(part, ignoreCase = true) } ?: return null
+        }
+        return current
+    }
+
     sealed interface Outcome {
         data class Done(val folder: Library.LumoraOnlyFolder) : Outcome
         data class Failed(val message: String) : Outcome
@@ -286,6 +313,13 @@ object LumoraOnlyFolders {
     /** Removes the `.nomedia` marker so every gallery shows the folder again. */
     fun disable(context: Context, folder: Library.LumoraOnlyFolder): Boolean {
         val treeUri = Uri.parse(folder.treeUri)
+        if (treeUri.scheme == "file") {
+            val directory = File(treeUri.path ?: return false)
+            val marker = File(directory, ".nomedia")
+            if (marker.exists() && !marker.delete()) return false
+            scanDirectory(context, directory)
+            return true
+        }
         val tree = DocumentFile.fromTreeUri(context, treeUri) ?: return false
         val marker = tree.findFile(".nomedia")
         if (marker != null && !marker.delete()) return false
@@ -300,6 +334,16 @@ object LumoraOnlyFolders {
 
     fun list(context: Context, folder: Library.LumoraOnlyFolder): List<GalleryPhoto> {
         val treeUri = Uri.parse(folder.treeUri)
+        if (treeUri.scheme == "file") {
+            val files = File(treeUri.path ?: return emptyList()).listFiles() ?: return emptyList()
+            return files.filter { it.isFile }.mapNotNull { file ->
+                val ext = file.extension.lowercase()
+                val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: return@mapNotNull null
+                if (!mime.startsWith("image/") && !mime.startsWith("video/")) return@mapNotNull null
+                GalleryPhoto("file:${file.absolutePath}", Uri.fromFile(file), file.name, file.lastModified() / 1000,
+                    folder.key, folder.name, normalizeFolder(folder.folderPath), mime.startsWith("video/"), mime)
+            }
+        }
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
         val projection = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
@@ -327,6 +371,10 @@ object LumoraOnlyFolders {
         val relative = documentId.substringAfter(':', "")
         val base = if (volume == "primary") Environment.getExternalStorageDirectory().absolutePath else "/storage/$volume"
         val directory = File(base, relative)
+        scanDirectory(context, directory)
+    }
+
+    private fun scanDirectory(context: Context, directory: File) {
         val paths = listOf(directory.absolutePath) + (directory.listFiles()?.map { it.absolutePath } ?: emptyList())
         MediaScannerConnection.scanFile(context, paths.toTypedArray(), null, null)
     }

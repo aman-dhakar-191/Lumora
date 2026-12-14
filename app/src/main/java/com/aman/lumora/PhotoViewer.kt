@@ -207,7 +207,10 @@ fun PhotoViewer(
                 IconButton(onClick = {
                     val share = Intent(Intent.ACTION_SEND).apply {
                         type = photos[pagerState.currentPage].mimeType
-                        putExtra(Intent.EXTRA_STREAM, photos[pagerState.currentPage].uri)
+                        val uri = photos[pagerState.currentPage].uri
+                        // A file:// address can't be shared; hand other apps a content address instead.
+                        putExtra(Intent.EXTRA_STREAM, if (uri.scheme == "file") androidx.core.content.FileProvider.getUriForFile(
+                            context, "${context.packageName}.files", java.io.File(uri.path.orEmpty())) else uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     context.startActivity(Intent.createChooser(share, "Share photo"))
