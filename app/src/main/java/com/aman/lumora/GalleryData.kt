@@ -265,9 +265,9 @@ object LumoraOnlyFolders {
         if (!marker.exists() && !runCatching { marker.createNewFile() }.getOrDefault(false)) {
             return Outcome.Failed("Android didn't let Lumora mark that folder.")
         }
-        scanDirectory(context, directory)
+        val stillListed = delistFolder(context, directory)
         val relative = directory.absolutePath.removePrefix(Environment.getExternalStorageDirectory().absolutePath).trim('/')
-        return Outcome.Done(Library.LumoraOnlyFolder(Uri.fromFile(directory).toString(), album.name, relative))
+        return Outcome.Done(Library.LumoraOnlyFolder(Uri.fromFile(directory).toString(), album.name, relative), stillListed)
     }
 
     /** Finds the folder on disk; album paths are stored lower-case, so match each part case-insensitively. */
@@ -282,7 +282,7 @@ object LumoraOnlyFolders {
     }
 
     sealed interface Outcome {
-        data class Done(val folder: Library.LumoraOnlyFolder) : Outcome
+        data class Done(val folder: Library.LumoraOnlyFolder, val stillListed: Int = 0) : Outcome
         data class Failed(val message: String) : Outcome
     }
 
@@ -372,7 +372,7 @@ object LumoraOnlyFolders {
         val relative = documentId.substringAfter(':', "")
         val base = if (volume == "primary") Environment.getExternalStorageDirectory().absolutePath else "/storage/$volume"
         val directory = File(base, relative)
-        scanDirectory(context, directory)
+        if (hasAllFilesAccess()) delistFolder(context, directory) else scanDirectory(context, directory)
     }
 
     private val mediaExtensions = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp", "dng",
@@ -384,9 +384,30 @@ object LumoraOnlyFolders {
      * then gives each still-unlisted file a quick rename and rename back, which makes Android list it
      * again. File contents and dates are never touched.
      */
-    fun relistFolder(context: Context, directory: File): Int {
+    fun relistFolder(context: Context, directory: File): Int = reindex(context, directory, hidden = false)
+
+    /**
+     * After `.nomedia` is added, Android's scanner skips files it already knows (same size and
+     * date), so they stay listed and other galleries keep showing them. Renaming each one and back
+     * makes Android re-read it as hidden. Returns how many are still listed afterwards.
+     */
+    fun delistFolder(context: Context, directory: File): Int {
+        reindex(context, directory, hidden = true)
+        return listedMedia(context, directory).size
+    }
+
+    /** Re-hides every hidden folder Lumora knows whose photos Android still lists. */
+    fun repairHidden(context: Context, folders: List<Library.LumoraOnlyFolder>): Int {
+        if (!hasAllFilesAccess()) return 0
+        return folders.sumOf { folder ->
+            val directory = resolveFolder(folder.folderPath) ?: return@sumOf 0
+            if (File(directory, ".nomedia").exists()) reindex(context, directory, hidden = true) else 0
+        }
+    }
+
+    private fun reindex(context: Context, directory: File, hidden: Boolean): Int {
         scanAndWait(context, listOf(directory.absolutePath) + (directory.listFiles()?.map { it.absolutePath } ?: emptyList()))
-        val stuck = unlistedMedia(context, directory)
+        val stuck = if (hidden) listedMedia(context, directory) else unlistedMedia(context, directory)
         if (stuck.isEmpty()) return 0
         val paths = stuck.map { file ->
             val temp = File(file.parentFile, "${file.nameWithoutExtension}.lumora-relist.${file.extension}")
@@ -420,8 +441,24 @@ object LumoraOnlyFolders {
     }
 
     private fun unlistedMedia(context: Context, directory: File): List<File> {
-        val files = directory.listFiles()?.filter { it.isFile && it.extension.lowercase() in mediaExtensions } ?: return emptyList()
+        val files = mediaFiles(directory)
         if (files.isEmpty()) return emptyList()
+        val listed = listedPaths(context, directory) ?: return emptyList()
+        return files.filter { it.absolutePath.lowercase() !in listed }
+    }
+
+    private fun listedMedia(context: Context, directory: File): List<File> {
+        val files = mediaFiles(directory)
+        if (files.isEmpty()) return emptyList()
+        val listed = listedPaths(context, directory) ?: return emptyList()
+        return files.filter { it.absolutePath.lowercase() in listed }
+    }
+
+    private fun mediaFiles(directory: File): List<File> =
+        directory.listFiles()?.filter { it.isFile && it.extension.lowercase() in mediaExtensions } ?: emptyList()
+
+    /** Lower-case paths of photos and videos directly in [directory] that Android lists, or null if the query failed. */
+    private fun listedPaths(context: Context, directory: File): Set<String>? {
         val listed = mutableSetOf<String>()
         val selection = "${MediaStore.MediaColumns.DATA} LIKE ? AND ${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (" +
             "${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE},${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO})"
@@ -430,8 +467,9 @@ object LumoraOnlyFolders {
                 selection, arrayOf(directory.absolutePath + "/%"), null)?.use { cursor ->
                 while (cursor.moveToNext()) cursor.getString(0)?.let { listed += it.lowercase() }
             }
-        }.onFailure { return emptyList() }
-        return files.filter { it.absolutePath.lowercase() !in listed }
+        }.onFailure { return null }
+        val prefix = directory.absolutePath.lowercase() + "/"
+        return listed.filter { !it.removePrefix(prefix).contains('/') }.toSet()
     }
 
     private fun scanAndWait(context: Context, paths: List<String>) {
