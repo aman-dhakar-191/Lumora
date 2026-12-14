@@ -40,7 +40,9 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
         val relativePath: String,
         val file: File,
         val isVideo: Boolean,
-        val sha256: String?
+        val sha256: String?,
+        /** Where an item added straight into an album came from (e.g. DCIM/Camera), for moving it back. */
+        val originPath: String = ""
     )
 
     /** One source file that was encrypted and verified, kept until the owner confirms deleting it. */
@@ -75,7 +77,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
             val file = File(root, item.optString("storedName"))
             if (!file.isFile) null else Item(item.getString("id"), albumId, item.getString("name"),
                 item.optString("relativePath"), file, isVideoName(item.getString("name")),
-                item.optString("sha256").takeIf { it.isNotBlank() })
+                item.optString("sha256").takeIf { it.isNotBlank() }, item.optString("originPath"))
         }
     }
 
@@ -211,6 +213,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
                     .put("id", photoId)
                     .put("name", photo.name)
                     .put("relativePath", "")
+                    .put("originPath", photo.folderPath.trim('/').replace('\\', '/'))
                     .put("storedName", "$albumId/${destination.name}")
                     .put("size", result.plainLength)
                     .put("sha256", result.sha256))
@@ -464,8 +467,10 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
                 val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
                     ?: if (item.isVideo) "video/*" else "image/*"
                 val collection = if (item.isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                val relativePath = (if (item.isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES) +
-                    "/Lumora/" + album.name.replace('/', '_').ifBlank { "Restored" } + "/"
+                val relativePath = originalFolder(item)
+                    ?: ((if (item.isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES) +
+                        "/Lumora/" + album.name.replace('/', '_').ifBlank { "Restored" } + "/" +
+                        item.relativePath.trim('/').let { if (it.isEmpty()) "" else "$it/" })
                 val values = android.content.ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, item.name)
                     put(MediaStore.MediaColumns.MIME_TYPE, mime)
@@ -521,6 +526,19 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
             restored.forEach { runCatching { context.contentResolver.delete(it, null, null) } }
             throw error
         }
+    }
+
+    /**
+     * The phone folder an item came from (e.g. DCIM/Camera/), when it is one the media library
+     * accepts for that kind of file; otherwise null, and the item goes to Pictures/Lumora or Movies/Lumora.
+     */
+    private fun originalFolder(item: Item): String? {
+        val path = item.originPath.ifBlank { item.relativePath }.trim('/')
+        if (path.isEmpty() || path.split('/').any { it == ".." || it.isBlank() }) return null
+        val top = path.substringBefore('/')
+        val allowed = if (item.isVideo) setOf(Environment.DIRECTORY_DCIM, Environment.DIRECTORY_MOVIES, Environment.DIRECTORY_PICTURES)
+            else setOf(Environment.DIRECTORY_DCIM, Environment.DIRECTORY_PICTURES)
+        return if (top in allowed) "$path/" else null
     }
 
     private fun restore(item: Item, target: DocumentFile): Boolean {

@@ -637,7 +637,9 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     scope.launch {
                         refresh()
                         val restoredKeys = photos.filter { it.uri in restoredUris }.map { it.key }
-                        if (restoredKeys.size == restoredUris.size) {
+                        if (privateAlbum.sourceLumoraAlbumId == null) {
+                            // A phone folder went back to where it came from; there is no Lumora album to rebuild.
+                        } else if (restoredKeys.size == restoredUris.size) {
                             updateLibrary { current ->
                                 val sourceId = privateAlbum.sourceLumoraAlbumId
                                 val existing = current.albums.firstOrNull { it.id == sourceId || it.name.equals(privateAlbum.name, ignoreCase = true) }
@@ -646,7 +648,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                             }
                             toast("${restoredKeys.size} items restored to Lumora in ${privateAlbum.name}.")
                         } else {
-                            toast("Files were restored, but Lumora couldn't match every item. The files remain in Pictures/Lumora or Movies/Lumora.")
+                            toast("Files were moved back, but Lumora couldn't rebuild the ${privateAlbum.name} album. The files are in your galleries.")
                         }
                     }
                 },

@@ -229,7 +229,6 @@ private fun UnlockedPrivateSpace(
     var progressFraction by remember { mutableFloatStateOf(0f) }
     var notice by remember { mutableStateOf<String?>(null) }
     var showImportChoice by remember { mutableStateOf(false) }
-    var decryptConfirm by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
     var restoreConfirm by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
     var decryptTarget by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
     var renameTarget by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
@@ -331,20 +330,20 @@ private fun UnlockedPrivateSpace(
     val restoreToLumora: (PrivateSpaceStore.Album) -> Unit = { album ->
         scope.launch {
             PrivateSpaceGuard.busy = true
-            progress = "Restoring to Lumora…"
+            progress = "Moving out of Private Space…"
             progressFraction = 0f
             try {
                 val (restoredAlbum, uris) = withContext(Dispatchers.IO) {
                     store.restoreAlbumToMediaStore(album.id) { done, total ->
-                        progress = "Restoring ${done + 1} of $total"
+                        progress = "Moving ${done + 1} of $total"
                         progressFraction = done / total.coerceAtLeast(1).toFloat()
                     }
                 }
                 reload()
                 onRestoreToLumora(restoredAlbum, uris)
-                notice = restoredAlbum.name + " restored to Lumora."
+                notice = restoredAlbum.name + " is out of Private Space and back in your galleries."
             } catch (error: Throwable) {
-                notice = error.message ?: "Restore failed. The encrypted album is still available."
+                notice = error.message ?: "Moving out failed. The album is still safe in Private Space."
             } finally {
                 progress = null
                 PrivateSpaceGuard.busy = false
@@ -583,10 +582,8 @@ private fun UnlockedPrivateSpace(
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
                             onClick = { menu = false; renameTarget = album })
-                        DropdownMenuItem(text = { Text("Restore to Lumora") }, leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null) },
+                        DropdownMenuItem(text = { Text("Move out of Private Space") }, leadingIcon = { Icon(Icons.Rounded.LockOpen, null) },
                             enabled = progress == null, onClick = { menu = false; restoreConfirm = album })
-                        DropdownMenuItem(text = { Text("Decrypt to folder") }, leadingIcon = { Icon(Icons.Rounded.LockOpen, null) },
-                            enabled = progress == null, onClick = { menu = false; decryptConfirm = album })
                         DropdownMenuItem(text = { Text("Delete for good", color = LumoraColors.Danger) },
                             leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = LumoraColors.Danger) },
                             onClick = { menu = false; deleteTarget = album })
@@ -670,37 +667,27 @@ private fun UnlockedPrivateSpace(
     restoreConfirm?.let { album ->
         AlertDialog(
             onDismissRequest = { restoreConfirm = null },
-            icon = { Icon(Icons.Rounded.PhotoLibrary, null, tint = LumoraColors.Accent) },
-            title = { Text("Restore \"${album.name}\" to Lumora?") },
-            text = { Text("Lumora will decrypt and verify all ${album.itemCount} items, put them back in the phone's media library, and restore the original Lumora album. The encrypted copy is kept unless every item verifies.") },
+            icon = { Icon(Icons.Rounded.LockOpen, null, tint = LumoraColors.Accent) },
+            title = { Text("Move \"${album.name}\" out of Private Space?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Lumora decrypts all ${album.itemCount} items and puts them back where they came from, so they show in your galleries again. " +
+                        "Each file is checked, and the encrypted copy is removed only when every file checks out.")
+                    TextButton(enabled = progress == null, contentPadding = PaddingValues(0.dp), onClick = {
+                        restoreConfirm = null
+                        decryptTarget = album
+                        PrivateSpaceGuard.systemScreenOpen = true
+                        decryptPicker.launch(null)
+                    }) { Text("Choose a different folder") }
+                }
+            },
             confirmButton = {
                 TextButton(enabled = progress == null, onClick = {
                     restoreConfirm = null
                     restoreToLumora(album)
-                }) { Text("Restore to Lumora") }
+                }) { Text("Move back") }
             },
             dismissButton = { TextButton(onClick = { restoreConfirm = null }) { Text("Cancel") } }
-        )
-    }
-
-    decryptConfirm?.let { album ->
-        AlertDialog(
-            onDismissRequest = { decryptConfirm = null },
-            icon = { Icon(Icons.Rounded.LockOpen, null, tint = LumoraColors.Accent) },
-            title = { Text("Decrypt \"${album.name}\"?") },
-            text = {
-                Text("Pick a folder (or make a new one) for the ${album.itemCount} items. Each file is checked after it's written. " +
-                    "The encrypted album is removed only when every file checks out, and the photos then show in your galleries again.")
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    decryptConfirm = null
-                    decryptTarget = album
-                    PrivateSpaceGuard.systemScreenOpen = true
-                    decryptPicker.launch(null)
-                }) { Text("Choose folder") }
-            },
-            dismissButton = { TextButton(onClick = { decryptConfirm = null }) { Text("Cancel") } }
         )
     }
 
@@ -718,7 +705,7 @@ private fun UnlockedPrivateSpace(
             title = { Text("Delete \"${album.name}\" for good?") },
             text = {
                 Text("These ${album.itemCount} items exist only here, encrypted. Deleting erases them permanently and they can't be recovered. " +
-                    "To keep them, choose Decrypt instead.")
+                    "To keep them, move the album out of Private Space instead.")
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -726,7 +713,7 @@ private fun UnlockedPrivateSpace(
                     scope.launch { withContext(Dispatchers.IO) { store.deleteAlbum(album.id) }; reload() }
                 }) { Text("Delete for good", color = LumoraColors.Danger) }
             },
-            dismissButton = { TextButton(onClick = { deleteTarget = null; decryptConfirm = album }) { Text("Decrypt instead") } }
+            dismissButton = { TextButton(onClick = { deleteTarget = null; restoreConfirm = album }) { Text("Move out instead") } }
         )
     }
 }
