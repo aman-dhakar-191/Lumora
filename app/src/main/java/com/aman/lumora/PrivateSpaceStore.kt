@@ -438,27 +438,44 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
      * reads each written file back and checks it against the encrypted copy. Only when every item
      * verifies is the encrypted album removed; otherwise it stays as it was.
      */
-    fun decryptAlbum(albumId: String, treeUri: Uri, onProgress: (Int, Int) -> Unit = { _, _ -> }): DecryptResult {
+    fun decryptAlbum(albumId: String, treeUri: Uri, itemIds: Set<String>? = null, onProgress: (Int, Int) -> Unit = { _, _ -> }): DecryptResult {
         val target = DocumentFile.fromTreeUri(context, treeUri) ?: error("The selected folder is no longer available")
         require(target.isDirectory && target.canWrite()) { "Lumora can't write to that folder. Pick another one." }
-        val list = items(albumId)
-        require(list.isNotEmpty()) { "This album has nothing to decrypt" }
-        var restored = 0
-        var failed = 0
+        val list = items(albumId).filter { itemIds == null || it.id in itemIds }
+        require(list.isNotEmpty()) { "There's nothing here to decrypt" }
+        val verified = mutableSetOf<String>()
         list.forEachIndexed { i, item ->
             onProgress(i, list.size)
-            if (runCatching { restore(item, target) }.getOrDefault(false)) restored++ else failed++
+            if (runCatching { restore(item, target) }.getOrDefault(false)) verified += item.id
         }
-        val removed = failed == 0
-        if (removed) deleteAlbum(albumId)
-        return DecryptResult(restored, failed, removed)
+        val failed = list.size - verified.size
+        if (itemIds == null) {
+            if (failed == 0) deleteAlbum(albumId)
+        } else {
+            // Selected items: each one whose written copy checked out leaves Private Space; the rest stay.
+            removeItemsAndFiles(albumId, verified)
+        }
+        return DecryptResult(verified.size, failed, failed == 0)
+    }
+
+    /**
+     * Removes items from a private album after their decrypted copies were verified. The index is
+     * updated first, then the encrypted files go. An album left with nothing in it is removed.
+     */
+    @Synchronized
+    fun removeItemsAndFiles(albumId: String, ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val files = items(albumId).filter { it.id in ids }.map { it.file }
+        removeItems(albumId, ids)
+        files.forEach { it.delete() }
+        if (items(albumId).isEmpty()) deleteAlbum(albumId)
     }
 
     /** Restore into the shared media library; keep encryption unless every file verifies. */
-    fun restoreAlbumToMediaStore(albumId: String, onProgress: (Int, Int) -> Unit = { _, _ -> }): Pair<Album, List<Uri>> {
+    fun restoreAlbumToMediaStore(albumId: String, itemIds: Set<String>? = null, onProgress: (Int, Int) -> Unit = { _, _ -> }): Pair<Album, List<Uri>> {
         val album = albums().firstOrNull { it.id == albumId } ?: error("Encrypted album not found")
-        val list = items(albumId)
-        require(list.isNotEmpty()) { "This album has nothing to restore" }
+        val list = items(albumId).filter { itemIds == null || it.id in itemIds }
+        require(list.isNotEmpty()) { "There's nothing here to move out" }
         val restored = mutableListOf<Uri>()
         try {
             list.forEachIndexed { index, item ->
@@ -520,7 +537,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
                     }, null, null)
                 }
             }
-            deleteAlbum(albumId)
+            if (itemIds == null) deleteAlbum(albumId) else removeItemsAndFiles(albumId, list.map { it.id }.toSet())
             return album to restored
         } catch (error: Throwable) {
             restored.forEach { runCatching { context.contentResolver.delete(it, null, null) } }

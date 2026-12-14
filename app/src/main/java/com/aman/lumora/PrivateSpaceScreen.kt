@@ -20,7 +20,9 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -200,6 +202,11 @@ private sealed interface PrivateView {
     data object Settings : PrivateView
 }
 
+/** What to move out of Private Space: a whole album, or only [itemIds] from it. */
+private data class MoveOut(val album: PrivateSpaceStore.Album, val itemIds: Set<String>? = null) {
+    val count: Int get() = itemIds?.size ?: album.itemCount
+}
+
 /** Photos waiting for the owner to choose which private album they go into. */
 private data class PendingAdd(val photos: List<GalleryPhoto>, val fromShare: Boolean)
 
@@ -229,8 +236,8 @@ private fun UnlockedPrivateSpace(
     var progressFraction by remember { mutableFloatStateOf(0f) }
     var notice by remember { mutableStateOf<String?>(null) }
     var showImportChoice by remember { mutableStateOf(false) }
-    var restoreConfirm by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
-    var decryptTarget by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
+    var restoreConfirm by remember { mutableStateOf<MoveOut?>(null) }
+    var decryptTarget by remember { mutableStateOf<MoveOut?>(null) }
     var renameTarget by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
     var deleteTarget by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
     var chooseAlbumFor by remember { mutableStateOf<PendingAdd?>(null) }
@@ -327,21 +334,31 @@ private fun UnlockedPrivateSpace(
         }
     }
 
-    val restoreToLumora: (PrivateSpaceStore.Album) -> Unit = { album ->
+    // After items leave an open album, show it with its new count, or go home if it's gone.
+    fun refreshOpenAlbum(albumId: String) {
+        (view as? PrivateView.Encrypted)?.takeIf { it.album.id == albumId }?.let {
+            view = albums.firstOrNull { a -> a.id == albumId }?.let { a -> PrivateView.Encrypted(a) } ?: PrivateView.Home
+        }
+    }
+
+    val restoreToLumora: (MoveOut) -> Unit = { target ->
+        val album = target.album
         scope.launch {
             PrivateSpaceGuard.busy = true
             progress = "Moving out of Private Space…"
             progressFraction = 0f
             try {
                 val (restoredAlbum, uris) = withContext(Dispatchers.IO) {
-                    store.restoreAlbumToMediaStore(album.id) { done, total ->
+                    store.restoreAlbumToMediaStore(album.id, target.itemIds) { done, total ->
                         progress = "Moving ${done + 1} of $total"
                         progressFraction = done / total.coerceAtLeast(1).toFloat()
                     }
                 }
                 reload()
+                refreshOpenAlbum(album.id)
                 onRestoreToLumora(restoredAlbum, uris)
-                notice = restoredAlbum.name + " is out of Private Space and back in your galleries."
+                notice = if (target.itemIds == null) restoredAlbum.name + " is out of Private Space and back in your galleries."
+                    else "${uris.size} items are out of Private Space and back in your galleries."
             } catch (error: Throwable) {
                 notice = error.message ?: "Moving out failed. The album is still safe in Private Space."
             } finally {
@@ -353,22 +370,27 @@ private fun UnlockedPrivateSpace(
 
     val decryptPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         PrivateSpaceGuard.systemScreenOpen = false
-        val album = decryptTarget
+        val target = decryptTarget
         decryptTarget = null
-        if (uri == null || album == null) return@rememberLauncherForActivityResult
+        if (uri == null || target == null) return@rememberLauncherForActivityResult
+        val album = target.album
         scope.launch {
             PrivateSpaceGuard.busy = true
             progress = "Decrypting…"
             progressFraction = 0f
             try {
                 val outcome = withContext(Dispatchers.IO) {
-                    store.decryptAlbum(album.id, uri) { done, total ->
+                    store.decryptAlbum(album.id, uri, target.itemIds) { done, total ->
                         progress = "Decrypting ${done + 1} of $total"
                         progressFraction = done / total.coerceAtLeast(1).toFloat()
                     }
                 }
                 reload()
-                notice = if (outcome.encryptedRemoved) "${album.name} is decrypted. Its ${outcome.restored} items are back in the folder you picked."
+                refreshOpenAlbum(album.id)
+                notice = if (target.itemIds != null) {
+                    if (outcome.failed == 0) "${outcome.restored} items are out of Private Space, in the folder you picked."
+                    else "${outcome.restored} items moved out. ${outcome.failed} couldn't be written and checked, so they stay in Private Space."
+                } else if (outcome.encryptedRemoved) "${album.name} is decrypted. Its ${outcome.restored} items are back in the folder you picked."
                 else "${outcome.failed} items couldn't be written and checked, so ${album.name} stays encrypted. Nothing was lost."
             } catch (error: Throwable) {
                 notice = error.message ?: "Decrypting failed. The album is still encrypted."
@@ -480,7 +502,19 @@ private fun UnlockedPrivateSpace(
             EncryptedAlbumView(store, current.album, onBack = { view = PrivateView.Home }, onLock = onLock,
                 busy = progress != null, progress = progress, progressFraction = progressFraction, notice = notice,
                 onDismissNotice = { notice = null },
-                onAddPhotos = if (addPhotosEnabled) ({ view = PrivateView.Picker(current.album) }) else null)
+                onAddPhotos = if (addPhotosEnabled) ({ view = PrivateView.Picker(current.album) }) else null,
+                onMoveOut = { ids -> restoreConfirm = MoveOut(current.album, ids) })
+            restoreConfirm?.let { target ->
+                MoveOutSheet(target, enabled = progress == null,
+                    onDismiss = { restoreConfirm = null },
+                    onMoveBack = { restoreConfirm = null; restoreToLumora(target) },
+                    onChooseFolder = {
+                        restoreConfirm = null
+                        decryptTarget = target
+                        PrivateSpaceGuard.systemScreenOpen = true
+                        decryptPicker.launch(null)
+                    })
+            }
             return
         }
         is PrivateView.Picker -> {
@@ -583,7 +617,7 @@ private fun UnlockedPrivateSpace(
                         DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
                             onClick = { menu = false; renameTarget = album })
                         DropdownMenuItem(text = { Text("Move out of Private Space") }, leadingIcon = { Icon(Icons.Rounded.LockOpen, null) },
-                            enabled = progress == null, onClick = { menu = false; restoreConfirm = album })
+                            enabled = progress == null, onClick = { menu = false; restoreConfirm = MoveOut(album) })
                         DropdownMenuItem(text = { Text("Delete for good", color = LumoraColors.Danger) },
                             leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = LumoraColors.Danger) },
                             onClick = { menu = false; deleteTarget = album })
@@ -664,31 +698,16 @@ private fun UnlockedPrivateSpace(
         )
     }
 
-    restoreConfirm?.let { album ->
-        AlertDialog(
-            onDismissRequest = { restoreConfirm = null },
-            icon = { Icon(Icons.Rounded.LockOpen, null, tint = LumoraColors.Accent) },
-            title = { Text("Move \"${album.name}\" out of Private Space?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Lumora decrypts all ${album.itemCount} items and puts them back where they came from, so they show in your galleries again. " +
-                        "Each file is checked, and the encrypted copy is removed only when every file checks out.")
-                    TextButton(enabled = progress == null, contentPadding = PaddingValues(0.dp), onClick = {
-                        restoreConfirm = null
-                        decryptTarget = album
-                        PrivateSpaceGuard.systemScreenOpen = true
-                        decryptPicker.launch(null)
-                    }) { Text("Choose a different folder") }
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = progress == null, onClick = {
-                    restoreConfirm = null
-                    restoreToLumora(album)
-                }) { Text("Move back") }
-            },
-            dismissButton = { TextButton(onClick = { restoreConfirm = null }) { Text("Cancel") } }
-        )
+    restoreConfirm?.let { target ->
+        MoveOutSheet(target, enabled = progress == null,
+            onDismiss = { restoreConfirm = null },
+            onMoveBack = { restoreConfirm = null; restoreToLumora(target) },
+            onChooseFolder = {
+                restoreConfirm = null
+                decryptTarget = target
+                PrivateSpaceGuard.systemScreenOpen = true
+                decryptPicker.launch(null)
+            })
     }
 
     renameTarget?.let { album ->
@@ -713,7 +732,7 @@ private fun UnlockedPrivateSpace(
                     scope.launch { withContext(Dispatchers.IO) { store.deleteAlbum(album.id) }; reload() }
                 }) { Text("Delete for good", color = LumoraColors.Danger) }
             },
-            dismissButton = { TextButton(onClick = { deleteTarget = null; restoreConfirm = album }) { Text("Move out instead") } }
+            dismissButton = { TextButton(onClick = { deleteTarget = null; restoreConfirm = MoveOut(album) }) { Text("Move out instead") } }
         )
     }
 }
@@ -803,6 +822,7 @@ private fun PrivateTopBar(title: String, subtitle: String, onBack: () -> Unit, a
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EncryptedAlbumView(
     store: PrivateSpaceStore,
@@ -814,23 +834,35 @@ private fun EncryptedAlbumView(
     progressFraction: Float,
     notice: String?,
     onDismissNotice: () -> Unit,
-    onAddPhotos: (() -> Unit)?
+    onAddPhotos: (() -> Unit)?,
+    onMoveOut: (Set<String>) -> Unit
 ) {
     var items by remember { mutableStateOf<List<PrivateSpaceStore.Item>?>(null) }
     var openIndex by remember { mutableIntStateOf(-1) }
+    val selected = remember(album.id) { mutableStateListOf<String>() }
     val locator = remember { ThumbnailLocator() }
     val gridState = rememberLazyGridState()
     LaunchedEffect(album.id, album.itemCount) {
         items = withContext(Dispatchers.IO) { store.items(album.id).sortedWith(compareBy({ it.relativePath.lowercase() }, { it.name.lowercase() })) }
+        selected.retainAll(items.orEmpty().map { it.id }.toSet())
     }
     val list = items
     // The viewer opens over the album, so each item can grow out of its tile and shrink back.
     if (list != null && openIndex in list.indices) {
-        EncryptedViewer(store, list, openIndex, locator, onClose = { openIndex = -1 })
+        EncryptedViewer(store, list, openIndex, locator,
+            onMoveOut = { item -> openIndex = -1; onMoveOut(setOf(item.id)) },
+            onClose = { openIndex = -1 })
     }
-    BackHandler(onBack = onBack)
+    BackHandler(onBack = { if (selected.isNotEmpty()) selected.clear() else onBack() })
     Column(Modifier.fillMaxSize()) {
-        PrivateTopBar(album.name, "${album.itemCount} encrypted items", onBack) {
+        if (selected.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { selected.clear() }) { Icon(Icons.Rounded.Close, "Cancel selection", tint = LumoraColors.TextPrimary) }
+            Text("${selected.size} selected", color = LumoraColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            TextButton(onClick = { selected.clear(); selected.addAll(list.orEmpty().map { it.id }) }) { Text("Select all") }
+            Button(enabled = !busy, onClick = { onMoveOut(selected.toSet()) }) {
+                Icon(Icons.Rounded.LockOpen, null); Spacer(Modifier.width(6.dp)); Text("Move out")
+            }
+        } else PrivateTopBar(album.name, "${album.itemCount} encrypted items", onBack) {
             if (onAddPhotos != null) IconButton(onClick = onAddPhotos, enabled = !busy) { Icon(Icons.Rounded.AddPhotoAlternate, "Add photos", tint = LumoraColors.Accent) }
             IconButton(onClick = onLock) { Icon(Icons.Rounded.Lock, "Lock now", tint = LumoraColors.Accent) }
         }
@@ -874,7 +906,19 @@ private fun EncryptedAlbumView(
                     }
                 }
                 items(group, key = { it.id }) { item ->
-                    EncryptedThumbnail(store, item, Modifier.clickable { openIndex = list.indexOf(item) })
+                    val isSelected = item.id in selected
+                    Box {
+                        EncryptedThumbnail(store, item, Modifier.combinedClickable(
+                            onClick = {
+                                if (selected.isNotEmpty()) { if (isSelected) selected.remove(item.id) else selected.add(item.id) }
+                                else openIndex = list.indexOf(item)
+                            },
+                            onLongClick = { if (!isSelected) selected.add(item.id) }
+                        ).graphicsLayer { if (isSelected) { scaleX = 0.88f; scaleY = 0.88f } })
+                        if (selected.isNotEmpty()) Icon(if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, null,
+                            tint = if (isSelected) LumoraColors.Accent else Color.White,
+                            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(22.dp))
+                    }
                 }
             }
         }
@@ -941,6 +985,7 @@ private fun EncryptedViewer(
     items: List<PrivateSpaceStore.Item>,
     startIndex: Int,
     locator: ThumbnailLocator,
+    onMoveOut: (PrivateSpaceStore.Item) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -964,6 +1009,7 @@ private fun EncryptedViewer(
         },
         video = { item, active -> EncryptedVideoPlayer(store, item, active) },
         dragToCloseDirection = prefs.dismissDirection, locator = locator, animate = prefs.animate,
+        onMoveOut = onMoveOut,
         onClose = onClose
     )
 }
@@ -1196,4 +1242,25 @@ private fun PrivateSwitchRow(title: String, body: String, checked: Boolean, enab
         Spacer(Modifier.width(12.dp))
         Switch(checked = checked, enabled = enabled, onCheckedChange = onChange)
     }
+}
+
+
+/** One sheet for moving a whole album or selected items out of Private Space. */
+@Composable
+private fun MoveOutSheet(target: MoveOut, enabled: Boolean, onDismiss: () -> Unit, onMoveBack: () -> Unit, onChooseFolder: () -> Unit) {
+    val what = if (target.itemIds == null) "\"${target.album.name}\"" else if (target.count == 1) "this item" else "${target.count} items"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.LockOpen, null, tint = LumoraColors.Accent) },
+        title = { Text("Move $what out of Private Space?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Lumora decrypts ${if (target.count == 1) "it" else "all ${target.count} items"} and puts ${if (target.count == 1) "it" else "them"} back where ${if (target.count == 1) "it" else "they"} came from, so ${if (target.count == 1) "it shows" else "they show"} in your galleries again. " +
+                    "Each file is checked, and its encrypted copy is removed only after it checks out.")
+                TextButton(enabled = enabled, contentPadding = PaddingValues(0.dp), onClick = onChooseFolder) { Text("Choose a different folder") }
+            }
+        },
+        confirmButton = { TextButton(enabled = enabled, onClick = onMoveBack) { Text("Move back") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }

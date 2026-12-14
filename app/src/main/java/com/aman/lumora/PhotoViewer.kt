@@ -21,6 +21,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -196,6 +197,7 @@ fun <T> MediaViewer(
     locator: ThumbnailLocator? = null,
     animate: Boolean = true,
     onShare: ((T) -> Unit)? = null,
+    onMoveOut: ((T) -> Unit)? = null,
     onClose: () -> Unit
 ) {
     if (items.isEmpty()) return
@@ -440,6 +442,9 @@ fun <T> MediaViewer(
                 }
                 if (onShare != null) IconButton(onClick = { onShare(items[pagerState.currentPage]) }) {
                     Icon(Icons.Rounded.Share, contentDescription = "Share photo", tint = Color.White)
+                }
+                if (onMoveOut != null) IconButton(onClick = { onMoveOut(items[pagerState.currentPage]) }) {
+                    Icon(Icons.Rounded.LockOpen, contentDescription = "Move out of Private Space", tint = Color.White)
                 }
             }
 
