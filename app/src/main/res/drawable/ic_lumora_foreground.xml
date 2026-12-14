@@ -1,21 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Stacked memories mark. Design box is 100x100, scaled 0.8 and centred so it sits inside the 66dp safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <group android:pivotX="54" android:pivotY="54">
-        <path android:fillColor="#C58AFF" android:pathData="M54,9 C68,9 77,21 73,33 C70,42 62,48 54,52 C48,42 45,32 47,22 C48,14 51,9 54,9Z"/>
-        <group android:rotation="90">
-            <path android:fillColor="#C58AFF" android:pathData="M54,9 C68,9 77,21 73,33 C70,42 62,48 54,52 C48,42 45,32 47,22 C48,14 51,9 54,9Z"/>
+    <group android:scaleX="0.8" android:scaleY="0.8" android:translateX="13.8" android:translateY="11.92">
+        <group android:rotation="-12" android:pivotX="48" android:pivotY="54">
+            <path android:fillColor="#B9A2FF" android:pathData="M34,28 H62 A8,8 0 0 1 70,36 V72 A8,8 0 0 1 62,80 H34 A8,8 0 0 1 26,72 V36 A8,8 0 0 1 34,28 Z"/>
         </group>
-        <group android:rotation="180">
-            <path android:fillColor="#C58AFF" android:pathData="M54,9 C68,9 77,21 73,33 C70,42 62,48 54,52 C48,42 45,32 47,22 C48,14 51,9 54,9Z"/>
+        <group android:rotation="8" android:pivotX="54" android:pivotY="50">
+            <path android:fillColor="#6C4CF5" android:pathData="M40,24 H68 A8,8 0 0 1 76,32 V68 A8,8 0 0 1 68,76 H40 A8,8 0 0 1 32,68 V32 A8,8 0 0 1 40,24 Z"/>
+            <path android:fillColor="#FFD166" android:pathData="M54.25,37 A6,6 0 1 1 66.25,37 A6,6 0 1 1 54.25,37 Z"/>
+            <path android:fillColor="#FFFFFF" android:pathData="M36,70 L48,54 L56,63 L62,57 L72,71 Z"/>
         </group>
-        <group android:rotation="270">
-            <path android:fillColor="#C58AFF" android:pathData="M54,9 C68,9 77,21 73,33 C70,42 62,48 54,52 C48,42 45,32 47,22 C48,14 51,9 54,9Z"/>
-        </group>
-        <path android:fillColor="#281344" android:pathData="M54,38 A16,16 0,1 0,54 70 A16,16 0,1 0,54 38Z"/>
-        <path android:fillColor="#F0D9FF" android:pathData="M54,43 C57,51 57,51 65,54 C57,57 57,57 54,65 C51,57 51,57 43,54 C51,51 51,51 54,43Z"/>
     </group>
 </vector>
