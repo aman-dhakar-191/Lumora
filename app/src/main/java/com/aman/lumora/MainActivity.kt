@@ -280,12 +280,9 @@ private fun LumoraApp() {
     fun openPhoto(list: List<GalleryPhoto>, photo: GalleryPhoto) { if (selecting) toggle(photo) else viewer = list to photo.key }
     fun goTo(next: Tab) { selected.clear(); openAlbumKey = null; showAlbumVideos = false; showAlbumAllPhotos = false; search = ""; searchOpen = false; if (tab != Tab.Settings) lastTab = tab; tab = next; mediaFilter = "Home" }
 
-    val lumoraOnlyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        val album = lumoraOnlyCandidate ?: return@rememberLauncherForActivityResult
-        lumoraOnlyCandidate = null
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun hideAlbum(album: AlbumSummary, run: () -> LumoraOnlyFolders.Outcome) {
         scope.launch {
-            when (val outcome = withContext(Dispatchers.IO) { LumoraOnlyFolders.enable(context, uri, album) }) {
+            when (val outcome = withContext(Dispatchers.IO) { run() }) {
                 is LumoraOnlyFolders.Outcome.Done -> {
                     updateLibrary { it.copy(lumoraOnly = it.lumoraOnly.filterNot { f -> f.treeUri == outcome.folder.treeUri } + outcome.folder) }
                     toast("${album.name} is hidden. Other gallery apps update when Android rescans it.")
@@ -294,6 +291,20 @@ private fun LumoraApp() {
                 is LumoraOnlyFolders.Outcome.Failed -> toast(outcome.message)
             }
         }
+    }
+    val lumoraOnlyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val album = lumoraOnlyCandidate ?: return@rememberLauncherForActivityResult
+        lumoraOnlyCandidate = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        hideAlbum(album) { LumoraOnlyFolders.enable(context, uri, album) }
+    }
+    // Back from the All files access screen: hide in one step if allowed, otherwise fall back to the folder picker.
+    val allFilesAccessLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val album = lumoraOnlyCandidate ?: return@rememberLauncherForActivityResult
+        if (LumoraOnlyFolders.hasAllFilesAccess()) {
+            lumoraOnlyCandidate = null
+            hideAlbum(album) { LumoraOnlyFolders.enableDirect(context, album) }
+        } else lumoraOnlyPicker.launch(LumoraOnlyFolders.initialUri(album.folderPath))
     }
 
     BackHandler(enabled = !privateOpen && (selecting || openAlbumKey != null || showAlbumVideos || showAlbumAllPhotos || searchOpen || tab != Tab.Photos)) {
@@ -478,6 +489,7 @@ private fun LumoraApp() {
                     onEncrypt = { album -> encryptAlbumCandidate = album },
                     onLumoraOnly = { album ->
                         if (Build.VERSION.SDK_INT < 29 || album.folderPath.isBlank()) toast("This album's folder can't be hidden on this phone.")
+                        else if (LumoraOnlyFolders.hasAllFilesAccess()) hideAlbum(album) { LumoraOnlyFolders.enableDirect(context, album) }
                         else lumoraOnlyCandidate = album
                     },
                     onShowEverywhere = { album ->
@@ -597,10 +609,18 @@ private fun LumoraApp() {
             title = { Text("Hide ${album.name}?") },
             text = {
                 Text("Other gallery apps, WhatsApp and other media pickers will stop showing this album. Lumora keeps showing it, " +
-                    "and nothing is moved or deleted. Next, Android asks you to allow the \"${album.folderPath.trim('/')}\" folder.")
+                    "and nothing is moved or deleted. " +
+                    if (Build.VERSION.SDK_INT >= 30) "Next, turn on All files access for Lumora once. After that, hiding an album is one tap."
+                    else "Next, Android asks you to allow the \"${album.folderPath.trim('/')}\" folder.")
             },
             confirmButton = {
-                TextButton(onClick = { lumoraOnlyPicker.launch(LumoraOnlyFolders.initialUri(album.folderPath)) }) { Text("Continue") }
+                TextButton(onClick = {
+                    val settings = android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:${context.packageName}"))
+                    if (Build.VERSION.SDK_INT < 30 || runCatching { allFilesAccessLauncher.launch(settings) }.isFailure) {
+                        lumoraOnlyPicker.launch(LumoraOnlyFolders.initialUri(album.folderPath))
+                    }
+                }) { Text("Continue") }
             },
             dismissButton = { TextButton(onClick = { lumoraOnlyCandidate = null }) { Text("Cancel") } }
         )
