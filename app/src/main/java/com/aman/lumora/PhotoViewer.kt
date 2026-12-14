@@ -348,12 +348,8 @@ fun <T> MediaViewer(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                                translationX = offsetX
-                                translationY = offsetY
-                            }
+                            // Gestures come before the zoom layer so they read finger movement
+                            // in screen pixels. After it, a pan at 2.5x moved the photo 2.5x slower.
                             .transformable(transformState, enabled = scale > 1f && !photoIsVideo)
                             .pointerInput(photoKey, scale <= 1.001f, dragToCloseDirection, closing) {
                                 if (scale > 1.001f || dragToCloseDirection == "off" || closing || photoIsVideo) return@pointerInput
@@ -407,6 +403,12 @@ fun <T> MediaViewer(
                                         }
                                     }
                                 })
+                            }
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = offsetX
+                                translationY = offsetY
                             }
                     )
                     // A video plays only once it is fully open, so the still frame can do the motion.
