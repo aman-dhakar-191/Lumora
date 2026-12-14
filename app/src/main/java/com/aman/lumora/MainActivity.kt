@@ -110,7 +110,21 @@ class MainActivity : FragmentActivity() {
         else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         PrivateSpaceStore.wipeLegacyPreviews(this)
         PrivateSpaceLock.forgetLegacyPin(this)
-        setContent { LumoraTheme { LumoraApp() } }
+        val shared = if (PrivateSpaceSettings.isShareLaunch(this, intent?.component?.className)) sharedUris(intent) else emptyList()
+        setContent { LumoraTheme { LumoraApp(shared, onShareDone = { finish() }) } }
+    }
+
+    /** Uris another app shared with "Save to Private Space". */
+    private fun sharedUris(intent: android.content.Intent): List<Uri> {
+        val uris = mutableListOf<Uri>()
+        when (intent.action) {
+            android.content.Intent.ACTION_SEND ->
+                androidx.core.content.IntentCompat.getParcelableExtra(intent, android.content.Intent.EXTRA_STREAM, Uri::class.java)?.let { uris += it }
+            android.content.Intent.ACTION_SEND_MULTIPLE ->
+                androidx.core.content.IntentCompat.getParcelableArrayListExtra(intent, android.content.Intent.EXTRA_STREAM, Uri::class.java)?.let { uris += it }
+        }
+        intent.clipData?.let { clip -> for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris += it } }
+        return uris.filter { it.scheme == "content" }.distinct()
     }
 }
 
@@ -121,7 +135,7 @@ private data class SelectionScope(val lumoraAlbumId: String? = null)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LumoraApp() {
+private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val libraryStore = remember { LibraryStore(context) }
@@ -153,6 +167,10 @@ private fun LumoraApp() {
     val thumbnailLocator = remember { ThumbnailLocator() }
     var privateOpen by remember { mutableStateOf(false) }
     var privateInstantClose by remember { mutableStateOf(false) }
+    // Photos waiting to go into a private album. Private albums are listed only after unlock.
+    var privateIncoming by remember { mutableStateOf<List<GalleryPhoto>>(emptyList()) }
+    var privateIncomingFromShare by remember { mutableStateOf(false) }
+    var addToPrivateEnabled by remember { mutableStateOf(PrivateSpaceSettings.addPhotosEnabled(context)) }
     val selected = remember { mutableStateListOf<String>() }
     var showAddToAlbum by remember { mutableStateOf(false) }
     var newAlbumFromSelection by remember { mutableStateOf(false) }
@@ -220,6 +238,26 @@ private fun LumoraApp() {
         scope.launch(Dispatchers.IO) { libraryStore.save(next) }
     }
     fun toast(message: String) { snackbar = message }
+    LaunchedEffect(sharedUris) {
+        if (sharedUris.isEmpty()) return@LaunchedEffect
+        val incoming = withContext(Dispatchers.IO) {
+            sharedUris.mapNotNull { uri ->
+                runCatching {
+                    val mime = context.contentResolver.getType(uri) ?: return@runCatching null
+                    if (!mime.startsWith("image/") && !mime.startsWith("video/")) return@runCatching null
+                    val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                        ?: ("shared_" + System.currentTimeMillis() + "." + (android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"))
+                    GalleryPhoto("shared:$uri", uri, name, 0L, "", "", "", mime.startsWith("video/"), mime)
+                }.getOrNull()
+            }
+        }
+        if (incoming.isEmpty()) { toast("Nothing in that share can go into Private Space."); return@LaunchedEffect }
+        privateIncoming = incoming
+        privateIncomingFromShare = true
+        privateInstantClose = false
+        privateOpen = true
+    }
     val encryptedDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val pending = pendingEncryptedMove
         pendingEncryptedMove = null
@@ -258,7 +296,7 @@ private fun LumoraApp() {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && !PrivateSpaceGuard.systemScreenOpen && !PrivateSpaceGuard.busy) { privateInstantClose = true; privateOpen = false }
+            if (event == Lifecycle.Event.ON_STOP && !PrivateSpaceGuard.systemScreenOpen && !PrivateSpaceGuard.busy) { privateInstantClose = true; privateOpen = false; privateIncoming = emptyList() }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
@@ -373,6 +411,13 @@ private fun LumoraApp() {
             } else if (selecting) {
                 SelectionActions(
                     inLumoraAlbum = selectionScope.lumoraAlbumId != null,
+                    onMoveToPrivate = if (!addToPrivateEnabled) null else ({
+                        privateIncoming = selected.mapNotNull { photoByKey[it] }
+                        privateIncomingFromShare = false
+                        selected.clear()
+                        privateInstantClose = false
+                        privateOpen = true
+                    }),
                     onAddToAlbum = { showAddToAlbum = true },
                     onRemoveFromAlbum = {
                         val id = selectionScope.lumoraAlbumId ?: return@SelectionActions
@@ -605,7 +650,20 @@ private fun LumoraApp() {
                         }
                     }
                 },
-                onClose = { privateInstantClose = false; privateOpen = false }
+                onClose = {
+                    privateInstantClose = false; privateOpen = false
+                    privateIncoming = emptyList()
+                    addToPrivateEnabled = PrivateSpaceSettings.addPhotosEnabled(context)
+                    if (privateIncomingFromShare) onShareDone()
+                },
+                galleryPhotos = photos,
+                incoming = privateIncoming,
+                incomingFromShare = privateIncomingFromShare,
+                onIncomingHandled = { privateIncoming = emptyList() },
+                onOriginalsChanged = {
+                    addToPrivateEnabled = PrivateSpaceSettings.addPhotosEnabled(context)
+                    scope.launch { refresh() }
+                }
             )
         }
     }
@@ -869,13 +927,18 @@ private fun SelectionBar(count: Int, onClear: () -> Unit, onSelectAll: () -> Uni
 }
 
 @Composable
-private fun SelectionActions(inLumoraAlbum: Boolean, onAddToAlbum: () -> Unit, onRemoveFromAlbum: () -> Unit) {
+private fun SelectionActions(inLumoraAlbum: Boolean, onMoveToPrivate: (() -> Unit)?, onAddToAlbum: () -> Unit, onRemoveFromAlbum: () -> Unit) {
     Surface(color = LumoraColors.NavBar) {
         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (inLumoraAlbum) {
                 OutlinedButton(onClick = onRemoveFromAlbum, modifier = Modifier.weight(1f).height(48.dp)) {
                     Icon(Icons.Rounded.RemoveCircleOutline, null); Spacer(Modifier.width(8.dp)); Text("Remove")
+                }
+            }
+            if (onMoveToPrivate != null) {
+                FilledTonalIconButton(onClick = onMoveToPrivate, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Rounded.EnhancedEncryption, "Move to Private Space")
                 }
             }
             Button(onClick = onAddToAlbum, modifier = Modifier.weight(1f).height(48.dp)) {
