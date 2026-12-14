@@ -472,6 +472,56 @@ object LumoraOnlyFolders {
         return listed.filter { !it.removePrefix(prefix).contains('/') }.toSet()
     }
 
+    /**
+     * Lumora 1.12 and earlier moved albums out of Private Space with photos in Pictures/Lumora/<name>
+     * and videos in Movies/Lumora/<name>, so one album showed up twice. This moves those videos next
+     * to the photos in Pictures/Lumora/<name>. Nothing is deleted: a file whose name is taken gets a
+     * new name, and anything that can't be moved stays where it is. Returns how many were moved.
+     */
+    fun mergeSplitRestores(context: Context): Int {
+        if (Build.VERSION.SDK_INT < 30) return 0
+        data class Stray(val id: Long, val relative: String, val name: String)
+        val strays = mutableListOf<Stray>()
+        runCatching {
+            context.contentResolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME),
+                "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("${Environment.DIRECTORY_MOVIES}/Lumora/%"), null)?.use { c ->
+                while (c.moveToNext()) strays += Stray(c.getLong(0), c.getString(1).orEmpty(), c.getString(2).orEmpty())
+            }
+        }
+        val root = Environment.getExternalStorageDirectory()
+        var moved = 0
+        for (stray in strays) {
+            val rest = stray.relative.removePrefix("${Environment.DIRECTORY_MOVIES}/Lumora/").trim('/')
+            if (rest.isEmpty() || stray.name.isBlank()) continue
+            val targetRelative = "${Environment.DIRECTORY_PICTURES}/Lumora/$rest/"
+            val targetDir = File(root, targetRelative)
+            var targetName = stray.name
+            var n = 2
+            while (File(targetDir, targetName).exists()) {
+                targetName = "${stray.name.substringBeforeLast('.')} ($n).${stray.name.substringAfterLast('.', "mp4")}"
+                n++
+            }
+            val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, stray.id)
+            // Moving through the media library keeps the same item, so Lumora albums keep it too.
+            val viaMediaStore = runCatching {
+                context.contentResolver.update(uri, android.content.ContentValues().apply {
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, targetRelative)
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, targetName)
+                }, null, null) > 0
+            }.getOrDefault(false)
+            if (viaMediaStore) { moved++; continue }
+            if (!hasAllFilesAccess()) continue
+            val source = File(File(root, stray.relative), stray.name)
+            val target = File(targetDir, targetName)
+            if (source.isFile && (targetDir.isDirectory || targetDir.mkdirs()) && !target.exists() && source.renameTo(target)) {
+                scanAndWait(context, listOf(source.absolutePath, target.absolutePath))
+                moved++
+            }
+        }
+        return moved
+    }
+
     private fun scanAndWait(context: Context, paths: List<String>) {
         if (paths.isEmpty()) return
         val latch = java.util.concurrent.CountDownLatch(paths.size)
