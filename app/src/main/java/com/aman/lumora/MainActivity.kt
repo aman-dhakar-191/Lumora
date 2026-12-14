@@ -512,14 +512,16 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                         } else scope.launch {
                             toast("Checking hidden and unhidden albums…")
                             val hiddenFolders = library?.lumoraOnly.orEmpty()
-                            val (hidden, listed) = withContext(Dispatchers.IO) {
-                                LumoraOnlyFolders.repairHidden(context, hiddenFolders) to LumoraOnlyFolders.repairUnlisted(context)
+                            val (hidden, listed, merged) = withContext(Dispatchers.IO) {
+                                Triple(LumoraOnlyFolders.repairHidden(context, hiddenFolders), LumoraOnlyFolders.repairUnlisted(context),
+                                    LumoraOnlyFolders.mergeSplitRestores(context))
                             }
                             toast(when {
-                                hidden == 0 && listed == 0 -> "Nothing needed repairing."
+                                hidden == 0 && listed == 0 && merged == 0 -> "Nothing needed repairing."
                                 else -> listOfNotNull(
                                     if (hidden > 0) "Hid $hidden items other galleries still showed." else null,
-                                    if (listed > 0) "Listed $listed photos and videos again." else null
+                                    if (listed > 0) "Listed $listed photos and videos again." else null,
+                                    if (merged > 0) "Put $merged videos back with their photos, so split albums are one album again." else null
                                 ).joinToString(" ")
                             })
                             refresh()
@@ -1598,8 +1600,8 @@ private fun SettingsScreen(
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Album empty, or hidden album still showing?", color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium)
-                    Text("Fixes how Android lists your albums, so hidden ones drop out of other galleries and unhidden ones come back. Nothing is deleted.",
+                    Text("Album empty, split in two, or hidden album still showing?", color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium)
+                    Text("Fixes how Android lists your albums, so hidden ones drop out of other galleries, unhidden ones come back, and albums moved out of Private Space in two parts become one. Nothing is deleted.",
                         color = LumoraColors.TextMuted, fontSize = 12.sp)
                 }
                 TextButton(onClick = onRepair) { Text("Repair") }

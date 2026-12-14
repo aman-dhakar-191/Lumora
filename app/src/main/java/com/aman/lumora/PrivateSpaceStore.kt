@@ -485,8 +485,8 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
                     ?: if (item.isVideo) "video/*" else "image/*"
                 val collection = if (item.isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                 val relativePath = originalFolder(item)
-                    ?: ((if (item.isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES) +
-                        "/Lumora/" + album.name.replace('/', '_').ifBlank { "Restored" } + "/" +
+                    // One folder for photos and videos alike, so the album comes back as one album.
+                    ?: (Environment.DIRECTORY_PICTURES + "/Lumora/" + album.name.replace('/', '_').ifBlank { "Restored" } + "/" +
                         item.relativePath.trim('/').let { if (it.isEmpty()) "" else "$it/" })
                 val values = android.content.ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, item.name)
@@ -547,7 +547,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
 
     /**
      * The phone folder an item came from (e.g. DCIM/Camera/), when it is one the media library
-     * accepts for that kind of file; otherwise null, and the item goes to Pictures/Lumora or Movies/Lumora.
+     * accepts for that kind of file; otherwise null, and the item goes to Pictures/Lumora/<album>.
      */
     private fun originalFolder(item: Item): String? {
         val path = item.originPath.ifBlank { item.relativePath }.trim('/')
