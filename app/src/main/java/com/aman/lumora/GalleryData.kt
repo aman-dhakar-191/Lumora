@@ -317,13 +317,14 @@ object LumoraOnlyFolders {
             val directory = File(treeUri.path ?: return false)
             val marker = File(directory, ".nomedia")
             if (marker.exists() && !marker.delete()) return false
-            scanDirectory(context, directory)
+            relistFolder(context, directory)
             return true
         }
         val tree = DocumentFile.fromTreeUri(context, treeUri) ?: return false
         val marker = tree.findFile(".nomedia")
         if (marker != null && !marker.delete()) return false
         rescan(context, treeUri)
+        if (hasAllFilesAccess()) resolveFolder(folder.folderPath)?.let { relistFolder(context, it) }
         try {
             context.contentResolver.releasePersistableUriPermission(treeUri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -372,6 +373,72 @@ object LumoraOnlyFolders {
         val base = if (volume == "primary") Environment.getExternalStorageDirectory().absolutePath else "/storage/$volume"
         val directory = File(base, relative)
         scanDirectory(context, directory)
+    }
+
+    private val mediaExtensions = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp", "dng",
+        "mp4", "mkv", "webm", "3gp", "mov", "avi", "m4v")
+
+    /**
+     * After a `.nomedia` marker is removed, Android's scanner skips files whose size and date didn't
+     * change, so they stay unlisted and galleries show the album as empty. Lumora scans the folder,
+     * then gives each still-unlisted file a quick rename and rename back, which makes Android list it
+     * again. File contents and dates are never touched.
+     */
+    fun relistFolder(context: Context, directory: File): Int {
+        scanAndWait(context, listOf(directory.absolutePath) + (directory.listFiles()?.map { it.absolutePath } ?: emptyList()))
+        val stuck = unlistedMedia(context, directory)
+        if (stuck.isEmpty()) return 0
+        val paths = stuck.map { file ->
+            val temp = File(file.parentFile, "${file.nameWithoutExtension}.lumora-relist.${file.extension}")
+            if (!temp.exists() && file.renameTo(temp)) {
+                var back = temp.renameTo(file)
+                repeat(3) { if (!back) { Thread.sleep(200); back = temp.renameTo(file) } }
+                if (back) file.absolutePath else temp.absolutePath
+            } else file.absolutePath
+        }
+        scanAndWait(context, paths)
+        return stuck.size
+    }
+
+    /**
+     * Finds folders whose photos are on the phone but not listed by Android (for example after an
+     * earlier unhide) and lists them again. Needs All files access. Hidden folders are left alone.
+     */
+    fun repairUnlisted(context: Context): Int {
+        if (!hasAllFilesAccess()) return 0
+        val root = Environment.getExternalStorageDirectory()
+        var repaired = 0
+        fun visit(directory: File, depth: Int) {
+            if (depth > 8 || File(directory, ".nomedia").exists()) return
+            val children = directory.listFiles() ?: return
+            if (children.any { it.isFile && it.extension.lowercase() in mediaExtensions }) repaired += relistFolder(context, directory)
+            children.filter { it.isDirectory && !it.name.startsWith(".") && !(depth == 0 && it.name == "Android") }
+                .forEach { visit(it, depth + 1) }
+        }
+        visit(root, 0)
+        return repaired
+    }
+
+    private fun unlistedMedia(context: Context, directory: File): List<File> {
+        val files = directory.listFiles()?.filter { it.isFile && it.extension.lowercase() in mediaExtensions } ?: return emptyList()
+        if (files.isEmpty()) return emptyList()
+        val listed = mutableSetOf<String>()
+        val selection = "${MediaStore.MediaColumns.DATA} LIKE ? AND ${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (" +
+            "${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE},${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO})"
+        runCatching {
+            context.contentResolver.query(MediaStore.Files.getContentUri("external"), arrayOf(MediaStore.MediaColumns.DATA),
+                selection, arrayOf(directory.absolutePath + "/%"), null)?.use { cursor ->
+                while (cursor.moveToNext()) cursor.getString(0)?.let { listed += it.lowercase() }
+            }
+        }.onFailure { return emptyList() }
+        return files.filter { it.absolutePath.lowercase() !in listed }
+    }
+
+    private fun scanAndWait(context: Context, paths: List<String>) {
+        if (paths.isEmpty()) return
+        val latch = java.util.concurrent.CountDownLatch(paths.size)
+        MediaScannerConnection.scanFile(context, paths.toTypedArray(), null) { _, _ -> latch.countDown() }
+        latch.await(30, java.util.concurrent.TimeUnit.SECONDS)
     }
 
     private fun scanDirectory(context: Context, directory: File) {

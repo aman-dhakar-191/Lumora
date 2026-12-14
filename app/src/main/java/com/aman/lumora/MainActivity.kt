@@ -420,6 +420,30 @@ private fun LumoraApp() {
                         settings.edit().putBoolean("secure_screenshots", it).apply()
                     },
                     lumoraOnly = lib.lumoraOnly,
+                    onUnhideAll = {
+                        val folders = lib.lumoraOnly
+                        scope.launch {
+                            val failed = withContext(Dispatchers.IO) { folders.filterNot { LumoraOnlyFolders.disable(context, it) } }
+                            updateLibrary { current -> current.copy(lumoraOnly = current.lumoraOnly.filter { it in failed }) }
+                            toast(if (failed.isEmpty()) "All ${folders.size} albums are unhidden." else
+                                "${folders.size - failed.size} albums unhidden. ${failed.size} couldn't be reached and stay hidden.")
+                            refresh()
+                        }
+                    },
+                    onRepair = {
+                        if (!LumoraOnlyFolders.hasAllFilesAccess()) {
+                            toast("Turn on All files access for Lumora, then tap Repair again.")
+                            if (Build.VERSION.SDK_INT >= 30) runCatching {
+                                context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    Uri.parse("package:${context.packageName}")))
+                            }
+                        } else scope.launch {
+                            toast("Looking for photos Android stopped listing…")
+                            val count = withContext(Dispatchers.IO) { LumoraOnlyFolders.repairUnlisted(context) }
+                            toast(if (count > 0) "Listed $count photos and videos again." else "Nothing needed repairing.")
+                            refresh()
+                        }
+                    },
                     onModeChange = { homeAlbumMode = it; settings.edit().putString("home_album_mode", it).apply() },
                     onAlbumChange = { homeAlbumId = it; settings.edit().putString("home_album_id", it).apply() },
                     onShowEverywhere = { folder ->
@@ -1239,7 +1263,9 @@ private fun SettingsScreen(
     lumoraOnly: List<Library.LumoraOnlyFolder>,
     onModeChange: (String) -> Unit,
     onAlbumChange: (String) -> Unit,
-    onShowEverywhere: (Library.LumoraOnlyFolder) -> Unit
+    onShowEverywhere: (Library.LumoraOnlyFolder) -> Unit,
+    onUnhideAll: () -> Unit,
+    onRepair: () -> Unit
 ) {
     var showAlbumPicker by remember { mutableStateOf(false) }
     val selectedAlbum = albums.firstOrNull { it.key.removePrefix("device:") == homeAlbumId }
@@ -1321,6 +1347,22 @@ private fun SettingsScreen(
                     Text(folder.folderPath, color = LumoraColors.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 TextButton(onClick = { onShowEverywhere(folder) }) { Text("Unhide") }
+            }
+        }
+        if (lumoraOnly.size > 1) {
+            item {
+                TextButton(onClick = onUnhideAll, modifier = Modifier.fillMaxWidth()) { Text("Unhide all ${lumoraOnly.size} albums") }
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Album shows as empty?", color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium)
+                    Text("Makes Android list photos that are on the phone but missing from galleries. Nothing is deleted.",
+                        color = LumoraColors.TextMuted, fontSize = 12.sp)
+                }
+                TextButton(onClick = onRepair) { Text("Repair") }
             }
         }
     }
