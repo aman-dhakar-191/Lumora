@@ -87,8 +87,6 @@ private object PrivateThumbnails {
 
 @Composable
 fun PrivateSpaceScreen(
-    hiddenAlbums: List<AlbumSummary>,
-    onUnhide: (String) -> Unit,
     onRestoreToLumora: (PrivateSpaceStore.Album, List<Uri>) -> Unit,
     onClose: () -> Unit
 ) {
@@ -132,7 +130,7 @@ fun PrivateSpaceScreen(
     Box(Modifier.fillMaxSize().background(LumoraColors.Background).statusBarsPadding().navigationBarsPadding()) {
         if (!unlocked) LockedView(availability, lockError, onUnlock = ::unlock, onClose = onClose,
             onOpenSettings = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) })
-        else UnlockedPrivateSpace(store, hiddenAlbums, onUnhide, onRestoreToLumora,
+        else UnlockedPrivateSpace(store, onRestoreToLumora,
             onLock = { unlocked = false; PrivateThumbnails.cache.evictAll() }, onClose = onClose)
     }
 }
@@ -184,15 +182,12 @@ private fun LockedView(
 private sealed interface PrivateView {
     data object Home : PrivateView
     data class Encrypted(val album: PrivateSpaceStore.Album) : PrivateView
-    data class Hidden(val key: String) : PrivateView
     data class HiddenStored(val id: String) : PrivateView
 }
 
 @Composable
 private fun UnlockedPrivateSpace(
     store: PrivateSpaceStore,
-    hiddenAlbums: List<AlbumSummary>,
-    onUnhide: (String) -> Unit,
     onRestoreToLumora: (PrivateSpaceStore.Album, List<Uri>) -> Unit,
     onLock: () -> Unit,
     onClose: () -> Unit
@@ -221,6 +216,38 @@ private fun UnlockedPrivateSpace(
 
     LaunchedEffect(Unit) {
         reload()
+        if (hiddenStorageAlbums.isNotEmpty()) {
+            // Unencrypted Hidden Space is retired: encrypt each album, verify it, then remove the plaintext copy.
+            PrivateSpaceGuard.busy = true
+            var moved = 0
+            var failed = 0
+            for (legacy in hiddenStorageAlbums) {
+                progress = "Encrypting ${legacy.name}…"
+                progressFraction = 0f
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val photos = hiddenStore.photos(legacy.id)
+                        if (photos.size != legacy.itemCount) return@runCatching false
+                        if (photos.isNotEmpty()) {
+                            store.importGalleryAlbum(legacy.name, photos) { done, total, _ ->
+                                progressFraction = done / total.coerceAtLeast(1).toFloat()
+                            }
+                        }
+                        hiddenStore.deleteAlbum(legacy.id)
+                        true
+                    }.getOrDefault(false)
+                }
+                if (ok) moved++ else failed++
+            }
+            progress = null
+            PrivateSpaceGuard.busy = false
+            notice = when {
+                failed > 0 -> "Encrypted $moved unencrypted albums. $failed couldn't be encrypted yet and were left as they were."
+                moved > 0 -> "Encrypted $moved albums that were stored without encryption."
+                else -> null
+            }
+            reload()
+        }
         val needsUpgrade = withContext(Dispatchers.IO) { runCatching { store.hasLegacyItems() }.getOrDefault(false) }
         if (needsUpgrade) {
             progress = "Upgrading encryption…"
@@ -334,14 +361,6 @@ private fun UnlockedPrivateSpace(
             EncryptedAlbumView(store, current.album, onBack = { view = PrivateView.Home }, onLock = onLock)
             return
         }
-        is PrivateView.Hidden -> {
-            val album = hiddenAlbums.firstOrNull { it.key == current.key }
-            if (album != null) {
-                HiddenAlbumView(album, onBack = { view = PrivateView.Home }, onUnhide = { onUnhide(album.key); view = PrivateView.Home })
-                return
-            }
-            view = PrivateView.Home
-        }
         is PrivateView.HiddenStored -> {
             val album = hiddenStorageAlbums.firstOrNull { it.id == current.id }
             if (album != null) {
@@ -358,7 +377,7 @@ private fun UnlockedPrivateSpace(
             IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, "Close Private Space", tint = LumoraColors.TextPrimary) }
             Column(Modifier.weight(1f).padding(start = 4.dp)) {
                 Text("Private Space", color = LumoraColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                Text("Encrypted albums and unencrypted Hidden Space · locks when you leave", color = LumoraColors.TextSecondary, fontSize = 12.sp)
+                Text("Encrypted · hidden from every gallery, Lumora included · locks when you leave", color = LumoraColors.TextSecondary, fontSize = 12.sp)
             }
             IconButton(onClick = onLock) { Icon(Icons.Rounded.Lock, "Lock now", tint = LumoraColors.Accent) }
         }
@@ -422,13 +441,13 @@ private fun UnlockedPrivateSpace(
                     }
                 }
             }
-            item { SectionLabel("Hidden Space · not encrypted") }
-            item {
-                Text("These files are stored in Lumora's private app storage, but are not encrypted. They are separate from the encrypted albums below.",
-                    color = LumoraColors.TextSecondary, fontSize = 12.sp)
-            }
-            if (hiddenStorageAlbums.isEmpty()) {
-                item { Text("Albums moved here without encryption will appear here.", color = LumoraColors.TextMuted, fontSize = 13.sp) }
+            if (hiddenStorageAlbums.isNotEmpty()) {
+                item { SectionLabel("Not encrypted yet") }
+                item {
+                    Text("These were moved here before Private Space was encryption-only. Lumora encrypts them each time you open Private Space; " +
+                        "anything listed here couldn't be encrypted yet and stays untouched.",
+                        color = LumoraColors.TextSecondary, fontSize = 12.sp)
+                }
             }
             items(hiddenStorageAlbums, key = { "hidden-storage:${it.id}" }) { album ->
                 var menu by remember(album.id) { mutableStateOf(false) }
@@ -443,29 +462,6 @@ private fun UnlockedPrivateSpace(
                         DropdownMenuItem(text = { Text("Delete for good", color = LumoraColors.Danger) },
                             leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = LumoraColors.Danger) },
                             onClick = { menu = false; deleteHiddenTarget = album })
-                    }
-                }
-            }
-            item { SectionLabel("Hidden in Lumora · files untouched") }
-            if (hiddenAlbums.isEmpty()) {
-                item {
-                    Text("Hide an album from its menu in Albums. It disappears from Photos and Albums and shows up only here.",
-                        color = LumoraColors.TextSecondary, fontSize = 13.sp)
-                }
-            }
-            items(hiddenAlbums, key = { it.key }) { album ->
-                var menu by remember(album.key) { mutableStateOf(false) }
-                PrivateRow(
-                    icon = Icons.Rounded.VisibilityOff,
-                    title = album.name,
-                    subtitle = "${album.photos.size} photos · files untouched",
-                    cover = album.photos.firstOrNull()?.uri,
-                    onClick = { view = PrivateView.Hidden(album.key) },
-                    onMenu = { menu = true }
-                ) {
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("Unhide") }, leadingIcon = { Icon(Icons.Rounded.Visibility, null) },
-                            onClick = { menu = false; onUnhide(album.key) })
                     }
                 }
             }
@@ -631,25 +627,6 @@ private fun HiddenStoredAlbumView(store: HiddenSpaceStore, album: HiddenSpaceSto
         }
     }
     viewing?.let { photo -> PhotoViewer(photos, photo.key, onClose = { viewing = null }) }
-}
-
-@Composable
-private fun HiddenAlbumView(album: AlbumSummary, onBack: () -> Unit, onUnhide: () -> Unit) {
-    var viewing by remember { mutableStateOf<GalleryPhoto?>(null) }
-    BackHandler(onBack = onBack)
-    Column(Modifier.fillMaxSize()) {
-        PrivateTopBar(album.name, "${album.photos.size} hidden photos", onBack) {
-            TextButton(onClick = onUnhide) { Text("Unhide") }
-        }
-        LazyVerticalGrid(GridCells.Fixed(3), contentPadding = PaddingValues(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            items(album.photos, key = { it.key }) { photo ->
-                AsyncImage(photo.uri, photo.name, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp))
-                    .clickable { viewing = photo }, contentScale = ContentScale.Crop)
-            }
-        }
-    }
-    viewing?.let { photo -> PhotoViewer(album.photos, photo.key, onClose = { viewing = null }) }
 }
 
 @Composable

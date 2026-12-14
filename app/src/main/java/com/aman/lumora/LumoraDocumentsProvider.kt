@@ -179,7 +179,11 @@ class LumoraDocumentsProvider : DocumentsProvider() {
         return try {
             // Lumora-only folders are intentionally excluded: their contract is that they
             // stay out of other gallery apps and external media browsing.
+            // Also drop any stale MediaStore rows from a hidden folder, so a hidden album never
+            // reaches a media picker through Lumora.
+            val hiddenFolders = library.lumoraOnly.map { it.folderPath.trim('/').lowercase() }.toSet()
             loadPhotos(appContext, emptyList(), library.pickedMedia)
+                .filterNot { it.folderPath in hiddenFolders }
                 .distinctBy { it.key }
         } catch (_: SecurityException) {
             // No media permission: keep the Lumora provider visible, but don't expose inaccessible media.
@@ -195,7 +199,6 @@ class LumoraDocumentsProvider : DocumentsProvider() {
         }
         val byKey = media.associateBy { it.key }
         val lumoraAlbums = library.albums
-            .filterNot { "lumora:${it.id}" in library.hidden }
             .map { album ->
                 AlbumEntry(LUMORA_PREFIX + encode(album.id), album.name, album.items.filter { it in byKey })
             }
