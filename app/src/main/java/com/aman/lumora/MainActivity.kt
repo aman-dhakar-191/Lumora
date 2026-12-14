@@ -316,7 +316,8 @@ private fun LumoraApp() {
             when (val outcome = withContext(Dispatchers.IO) { run() }) {
                 is LumoraOnlyFolders.Outcome.Done -> {
                     updateLibrary { it.copy(lumoraOnly = it.lumoraOnly.filterNot { f -> f.treeUri == outcome.folder.treeUri } + outcome.folder) }
-                    toast("${album.name} is hidden. Other gallery apps update when Android rescans it.")
+                    toast(if (outcome.stillListed == 0) "${album.name} is hidden from other galleries."
+                        else "${album.name} is hidden, but Android still lists ${outcome.stillListed} items. Tap Repair in Settings.")
                     refresh()
                 }
                 is LumoraOnlyFolders.Outcome.Failed -> toast(outcome.message)
@@ -464,9 +465,18 @@ private fun LumoraApp() {
                                     Uri.parse("package:${context.packageName}")))
                             }
                         } else scope.launch {
-                            toast("Looking for photos Android stopped listing…")
-                            val count = withContext(Dispatchers.IO) { LumoraOnlyFolders.repairUnlisted(context) }
-                            toast(if (count > 0) "Listed $count photos and videos again." else "Nothing needed repairing.")
+                            toast("Checking hidden and unhidden albums…")
+                            val hiddenFolders = library?.lumoraOnly.orEmpty()
+                            val (hidden, listed) = withContext(Dispatchers.IO) {
+                                LumoraOnlyFolders.repairHidden(context, hiddenFolders) to LumoraOnlyFolders.repairUnlisted(context)
+                            }
+                            toast(when {
+                                hidden == 0 && listed == 0 -> "Nothing needed repairing."
+                                else -> listOfNotNull(
+                                    if (hidden > 0) "Hid $hidden items other galleries still showed." else null,
+                                    if (listed > 0) "Listed $listed photos and videos again." else null
+                                ).joinToString(" ")
+                            })
                             refresh()
                         }
                     },
@@ -1541,8 +1551,8 @@ private fun SettingsScreen(
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Album shows as empty?", color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium)
-                    Text("Makes Android list photos that are on the phone but missing from galleries. Nothing is deleted.",
+                    Text("Album empty, or hidden album still showing?", color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium)
+                    Text("Fixes how Android lists your albums, so hidden ones drop out of other galleries and unhidden ones come back. Nothing is deleted.",
                         color = LumoraColors.TextMuted, fontSize = 12.sp)
                 }
                 TextButton(onClick = onRepair) { Text("Repair") }
