@@ -151,6 +151,7 @@ fun PhotoViewer(
     initialKey: String,
     dragToCloseDirection: String = "down",
     locator: ThumbnailLocator? = null,
+    animate: Boolean = true,
     onClose: () -> Unit
 ) {
     if (photos.isEmpty()) return
@@ -182,6 +183,7 @@ fun PhotoViewer(
     fun close() {
         if (closing) return
         closing = true
+        if (!animate) { currentOnClose(); return }
         scope.launch {
             val key = photos[pagerState.currentPage].key
             heroPage = pagerState.currentPage
@@ -205,6 +207,7 @@ fun PhotoViewer(
     // Start growing out of the tile once the viewer knows its own size and place.
     LaunchedEffect(boxSize) {
         if (boxSize == IntSize.Zero || closing || reveal.value > 0f || reveal.isRunning) return@LaunchedEffect
+        if (!animate) { reveal.snapTo(1f); return@LaunchedEffect }
         heroTile = toLocal(locator?.boundsOnScreen(initialKey))
         val motion: AnimationSpec<Float> =
             if (heroTile != null) spring(dampingRatio = 0.86f, stiffness = 380f) else tween(200)

@@ -87,6 +87,9 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
 
+/** Which of Lumora's animations are on, from Settings > Motion. */
+private data class MotionSettings(val photos: Boolean = true, val screens: Boolean = true, val pull: Boolean = true)
+
 private data class PendingEncryptedMove(
     val album: AlbumSummary,
     val requestedUris: List<Uri>,
@@ -169,6 +172,10 @@ private fun LumoraApp() {
     var homeAlbumId by remember { mutableStateOf(settings.getString("home_album_id", "") ?: "") }
     var photoDismissDirection by remember { mutableStateOf(settings.getString("photo_dismiss_direction", "down") ?: "down") }
     var secureScreenshots by remember { mutableStateOf(settings.getBoolean("secure_screenshots", true)) }
+    var motion by remember {
+        mutableStateOf(MotionSettings(settings.getBoolean("motion_photos", true),
+            settings.getBoolean("motion_screens", true), settings.getBoolean("motion_pull", true)))
+    }
     SideEffect {
         val window = (context as? FragmentActivity)?.window ?: return@SideEffect
         if (secureScreenshots) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
@@ -418,7 +425,7 @@ private fun LumoraApp() {
             }
             // Each screen is drawn from its own key, so the one leaving keeps its content while it animates out.
             AnimatedContent(targetState = screen, modifier = Modifier.fillMaxSize(),
-                transitionSpec = { screenTransition(initialState, targetState) }, label = "screen") { shown ->
+                transitionSpec = { if (motion.screens) screenTransition(initialState, targetState) else EnterTransition.None togetherWith ExitTransition.None }, label = "screen") { shown ->
             when {
                 shown == "access" -> PermissionPrompt { permissionLauncher.launch(permissions) }
                 shown == "settings" -> SettingsScreen(
@@ -428,6 +435,12 @@ private fun LumoraApp() {
                     photoDismissDirection = photoDismissDirection,
                     onPhotoDismissDirectionChange = { photoDismissDirection = it; settings.edit().putString("photo_dismiss_direction", it).apply() },
                     secureScreenshots = secureScreenshots,
+                    motion = motion,
+                    onMotionChange = {
+                        motion = it
+                        settings.edit().putBoolean("motion_photos", it.photos).putBoolean("motion_screens", it.screens)
+                            .putBoolean("motion_pull", it.pull).apply()
+                    },
                     onSecureScreenshotsChange = {
                         secureScreenshots = it
                         settings.edit().putBoolean("secure_screenshots", it).apply()
@@ -521,6 +534,7 @@ private fun LumoraApp() {
                             } else toast("Lumora couldn't reach that folder. Check it still exists.")
                         }
                     },
+                    pullMotion = motion.pull,
                     onSecretGesture = { privateInstantClose = false; privateOpen = true }
                 )
             }
@@ -532,9 +546,9 @@ private fun LumoraApp() {
     // the screen it closes at once, so no frame of it is left to show when the app comes back.
     AnimatedVisibility(
         visible = privateOpen,
-        enter = slideInVertically(tween(360, easing = FastOutSlowInEasing)) { -it / 3 } +
+        enter = if (!motion.screens) EnterTransition.None else slideInVertically(tween(360, easing = FastOutSlowInEasing)) { -it / 3 } +
             fadeIn(tween(260)) + scaleIn(tween(360, easing = FastOutSlowInEasing), initialScale = 0.96f, transformOrigin = TransformOrigin(0.5f, 0f)),
-        exit = if (privateInstantClose) ExitTransition.None
+        exit = if (privateInstantClose || !motion.screens) ExitTransition.None
             else slideOutVertically(tween(260, easing = FastOutLinearInEasing)) { -it / 4 } + fadeOut(tween(220))
     ) {
         // Block touches from reaching the gallery underneath.
@@ -562,7 +576,7 @@ private fun LumoraApp() {
         }
     }
 
-    viewer?.let { (list, key) -> PhotoViewer(list, key, dragToCloseDirection = photoDismissDirection, locator = thumbnailLocator, onClose = { viewer = null }) }
+    viewer?.let { (list, key) -> PhotoViewer(list, key, dragToCloseDirection = photoDismissDirection, locator = thumbnailLocator, animate = motion.photos, onClose = { viewer = null }) }
 
     encryptAlbumCandidate?.let { album ->
         AlertDialog(
@@ -1103,6 +1117,7 @@ private fun AlbumsScreen(
     onEncrypt: (AlbumSummary) -> Unit,
     onLumoraOnly: (AlbumSummary) -> Unit,
     onShowEverywhere: (AlbumSummary) -> Unit,
+    pullMotion: Boolean,
     onSecretGesture: () -> Unit
 ) {
     val listState = rememberLazyGridState()
@@ -1114,17 +1129,17 @@ private fun AlbumsScreen(
     val density = LocalDensity.current
     val maxStretch = with(density) { 120.dp.toPx() }
     // The albums follow the finger with growing resistance, so a long pull feels deliberate.
-    fun stretch(progress: Float) = maxStretch * (1f - exp(-1.1f * progress))
+    fun stretch(progress: Float) = if (pullMotion) maxStretch * (1f - exp(-1.1f * progress)) else 0f
     Box(Modifier.fillMaxSize().secretPullGesture(listState,
         onProgress = { progress ->
             scope.launch { pull.snapTo(progress) }
             val nowArmed = progress >= 1f
-            if (nowArmed != armed) { armed = nowArmed; view.thresholdHaptic(nowArmed) }
+            if (nowArmed != armed) { armed = nowArmed; if (pullMotion) view.thresholdHaptic(nowArmed) }
         },
         onEnd = { triggered ->
             armed = false
             if (triggered) {
-                view.confirmHaptic()
+                if (pullMotion) view.confirmHaptic()
                 onSecretGesture()
                 scope.launch { pull.animateTo(0f, tween(320, easing = FastOutSlowInEasing)) }
             } else scope.launch { pull.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f)) }
@@ -1389,6 +1404,8 @@ private fun SettingsScreen(
     onPhotoDismissDirectionChange: (String) -> Unit,
     secureScreenshots: Boolean,
     onSecureScreenshotsChange: (Boolean) -> Unit,
+    motion: MotionSettings,
+    onMotionChange: (MotionSettings) -> Unit,
     lumoraOnly: List<Library.LumoraOnlyFolder>,
     onModeChange: (String) -> Unit,
     onAlbumChange: (String) -> Unit,
@@ -1440,6 +1457,19 @@ private fun SettingsScreen(
         item { SettingsChoice("Swipe up", "Drag the photo upward to close", photoDismissDirection == "up") { onPhotoDismissDirectionChange("up") } }
         item { SettingsChoice("Swipe either way", "Drag up or down to close", photoDismissDirection == "both") { onPhotoDismissDirectionChange("both") } }
         item { SettingsChoice("Disabled", "Vertical dragging won't close the photo", photoDismissDirection == "off") { onPhotoDismissDirectionChange("off") } }
+        item { SectionLabel("Motion", Modifier.padding(top = 12.dp)) }
+        item {
+            SettingsSwitch("Photo open and close animation", "Photos grow out of their thumbnail and shrink back into it.",
+                motion.photos) { onMotionChange(motion.copy(photos = it)) }
+        }
+        item {
+            SettingsSwitch("Screen transitions", "Screens slide and fade as you move around Lumora.",
+                motion.screens) { onMotionChange(motion.copy(screens = it)) }
+        }
+        item {
+            SettingsSwitch("Pull-down motion and vibration", "The albums follow your finger and the phone vibrates when the pull is long enough.",
+                motion.pull) { onMotionChange(motion.copy(pull = it)) }
+        }
         item { SectionLabel("Privacy", Modifier.padding(top = 12.dp)) }
         item {
             Row(
@@ -1476,6 +1506,21 @@ private fun SettingsScreen(
                 TextButton(onClick = { onShowEverywhere(folder) }) { Text("Unhide") }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsSwitch(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
+            .clickable { onChange(!checked) }.padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = LumoraColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = LumoraColors.TextSecondary, fontSize = 12.sp)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 
