@@ -420,6 +420,16 @@ private fun LumoraApp() {
                         settings.edit().putBoolean("secure_screenshots", it).apply()
                     },
                     lumoraOnly = lib.lumoraOnly,
+                    onUnhideAll = {
+                        val folders = lib.lumoraOnly
+                        scope.launch {
+                            val failed = withContext(Dispatchers.IO) { folders.filterNot { LumoraOnlyFolders.disable(context, it) } }
+                            updateLibrary { current -> current.copy(lumoraOnly = current.lumoraOnly.filter { it in failed }) }
+                            toast(if (failed.isEmpty()) "All ${folders.size} albums are unhidden." else
+                                "${folders.size - failed.size} albums unhidden. ${failed.size} couldn't be reached and stay hidden.")
+                            refresh()
+                        }
+                    },
                     onRepair = {
                         if (!LumoraOnlyFolders.hasAllFilesAccess()) {
                             toast("Turn on All files access for Lumora, then tap Repair again.")
@@ -1254,6 +1264,7 @@ private fun SettingsScreen(
     onModeChange: (String) -> Unit,
     onAlbumChange: (String) -> Unit,
     onShowEverywhere: (Library.LumoraOnlyFolder) -> Unit,
+    onUnhideAll: () -> Unit,
     onRepair: () -> Unit
 ) {
     var showAlbumPicker by remember { mutableStateOf(false) }
@@ -1336,6 +1347,11 @@ private fun SettingsScreen(
                     Text(folder.folderPath, color = LumoraColors.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 TextButton(onClick = { onShowEverywhere(folder) }) { Text("Unhide") }
+            }
+        }
+        if (lumoraOnly.size > 1) {
+            item {
+                TextButton(onClick = onUnhideAll, modifier = Modifier.fillMaxWidth()) { Text("Unhide all ${lumoraOnly.size} albums") }
             }
         }
         item {
