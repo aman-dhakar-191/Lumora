@@ -1,5 +1,8 @@
 package com.aman.lumora
 
+import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import android.content.Intent
 import android.graphics.SurfaceTexture
 import android.media.MediaMetadataRetriever
@@ -609,6 +612,9 @@ private fun PrivateRow(
 private fun HiddenStoredAlbumView(store: HiddenSpaceStore, album: HiddenSpaceStore.Album, onBack: () -> Unit) {
     val photos = remember(album.id) { store.photos(album.id) }
     var viewing by remember { mutableStateOf<GalleryPhoto?>(null) }
+    val locator = remember { ThumbnailLocator() }
+    val gridState = rememberLazyGridState()
+    val viewerPrefs = rememberViewerPrefs()
     BackHandler(onBack = onBack)
     Column(Modifier.fillMaxSize()) {
         PrivateTopBar(album.name, "${album.itemCount} items · not encrypted", onBack)
@@ -617,16 +623,22 @@ private fun HiddenStoredAlbumView(store: HiddenSpaceStore, album: HiddenSpaceSto
                 Text("No readable files in this hidden album.", color = LumoraColors.TextSecondary)
             }
         } else {
-            LazyVerticalGrid(GridCells.Fixed(3), contentPadding = PaddingValues(3.dp),
+            LazyVerticalGrid(GridCells.Fixed(3), state = gridState,
+                modifier = Modifier.thumbnailSource(locator, gridState) { key -> photos.indexOfFirst { it.key == key }.takeIf { it >= 0 } },
+                contentPadding = PaddingValues(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 items(photos, key = { it.key }) { photo ->
                     AsyncImage(photo.uri, photo.name, Modifier.fillMaxWidth().aspectRatio(1f)
-                        .clip(RoundedCornerShape(5.dp)).clickable { viewing = photo }, contentScale = ContentScale.Crop)
+                        .clip(RoundedCornerShape(5.dp)).clickable { viewing = photo }, contentScale = ContentScale.Crop,
+                        onSuccess = { state -> locator.rememberThumbnail(photo.key, state.result.memoryCacheKey) })
                 }
             }
         }
     }
-    viewing?.let { photo -> PhotoViewer(photos, photo.key, onClose = { viewing = null }) }
+    viewing?.let { photo ->
+        PhotoViewer(photos, photo.key, dragToCloseDirection = viewerPrefs.dismissDirection, locator = locator,
+            animate = viewerPrefs.animate, onClose = { viewing = null })
+    }
 }
 
 @Composable
@@ -645,13 +657,15 @@ private fun PrivateTopBar(title: String, subtitle: String, onBack: () -> Unit, a
 private fun EncryptedAlbumView(store: PrivateSpaceStore, album: PrivateSpaceStore.Album, onBack: () -> Unit, onLock: () -> Unit) {
     var items by remember { mutableStateOf<List<PrivateSpaceStore.Item>?>(null) }
     var openIndex by remember { mutableIntStateOf(-1) }
+    val locator = remember { ThumbnailLocator() }
+    val gridState = rememberLazyGridState()
     LaunchedEffect(album.id) {
         items = withContext(Dispatchers.IO) { store.items(album.id).sortedWith(compareBy({ it.relativePath.lowercase() }, { it.name.lowercase() })) }
     }
     val list = items
+    // The viewer opens over the album, so each item can grow out of its tile and shrink back.
     if (list != null && openIndex in list.indices) {
-        EncryptedViewer(store, list, openIndex, onClose = { openIndex = -1 })
-        return
+        EncryptedViewer(store, list, openIndex, locator, onClose = { openIndex = -1 })
     }
     BackHandler(onBack = onBack)
     Column(Modifier.fillMaxSize()) {
@@ -662,10 +676,20 @@ private fun EncryptedAlbumView(store: PrivateSpaceStore, album: PrivateSpaceStor
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             return@Column
         }
-        LazyVerticalGrid(GridCells.Fixed(3), contentPadding = PaddingValues(3.dp),
+        val showHeaders = list.any { it.relativePath.isNotEmpty() }
+        val groups = remember(list) { list.groupBy { it.relativePath } }
+        val indexById = remember(groups, showHeaders) {
+            val map = HashMap<String, Int>(list.size * 2)
+            var index = 0
+            groups.forEach { (_, group) -> if (showHeaders) index++; group.forEach { map[it.id] = index++ } }
+            map
+        }
+        LazyVerticalGrid(GridCells.Fixed(3), state = gridState,
+            modifier = Modifier.thumbnailSource(locator, gridState) { indexById[it] },
+            contentPadding = PaddingValues(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            list.groupBy { it.relativePath }.forEach { (folder, group) ->
-                if (list.any { it.relativePath.isNotEmpty() }) {
+            groups.forEach { (folder, group) ->
+                if (showHeaders) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "header:$folder") {
                         Text(folder.ifBlank { album.name }, color = LumoraColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
                             modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 12.dp, bottom = 6.dp))
@@ -734,57 +758,50 @@ private suspend fun decodePrivate(context: android.content.Context, store: Priva
 }
 
 @Composable
-private fun EncryptedViewer(store: PrivateSpaceStore, items: List<PrivateSpaceStore.Item>, startIndex: Int, onClose: () -> Unit) {
+private fun EncryptedViewer(
+    store: PrivateSpaceStore,
+    items: List<PrivateSpaceStore.Item>,
+    startIndex: Int,
+    locator: ThumbnailLocator,
+    onClose: () -> Unit
+) {
     val context = LocalContext.current
-    val pager = rememberPagerState(initialPage = startIndex, pageCount = { items.size })
-    BackHandler(onBack = onClose)
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        HorizontalPager(pager, Modifier.fillMaxSize(), key = { items[it].id }) { page ->
-            val item = items[page]
-            if (item.isVideo) EncryptedVideoPlayer(store, item, active = pager.currentPage == page)
-            else {
-                var image by remember(item.id) { mutableStateOf<ImageBitmap?>(null) }
-                var failed by remember(item.id) { mutableStateOf(false) }
-                LaunchedEffect(item.id) {
-                    image = withContext(Dispatchers.IO) { runCatching { decodePrivate(context, store, item, 2048) }.getOrNull() }
-                    failed = image == null
-                }
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    image?.let { ZoomableBitmap(it, item.name) }
-                        ?: if (failed) Text("Couldn't open this item", color = LumoraColors.TextSecondary)
-                        else CircularProgressIndicator()
-                }
+    val prefs = rememberViewerPrefs()
+    MediaViewer(
+        items = items, initialKey = items[startIndex].id,
+        keyOf = { it.id }, nameOf = { it.name }, isVideo = { it.isVideo },
+        media = { item ->
+            // The cached thumbnail shows at once, so the item can animate while the full picture decrypts.
+            val thumbnail = remember(item.id) { PrivateThumbnails.cache.get(item.id) }
+            var full by remember(item.id) { mutableStateOf<ImageBitmap?>(null) }
+            var failed by remember(item.id) { mutableStateOf(false) }
+            if (!item.isVideo) LaunchedEffect(item.id) {
+                full = withContext(Dispatchers.IO) { runCatching { decodePrivate(context, store, item, 2048) }.getOrNull() }
+                failed = full == null
             }
-        }
-        Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).background(LumoraColors.Scrim).padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Icon(Icons.Rounded.ArrowBack, "Back to album", tint = Color.White) }
-            Column(Modifier.weight(1f)) {
-                Text(items[pager.currentPage].name, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${pager.currentPage + 1} of ${items.size}", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
-            }
-        }
-    }
+            val bitmap = full ?: thumbnail
+            val painter = remember(bitmap) { bitmap?.let { BitmapPainter(it) } ?: ColorPainter(Color.Transparent) }
+            ViewerMedia(painter, loading = !item.isVideo && full == null && !failed,
+                error = if (failed && thumbnail == null) "Couldn't open this item" else null)
+        },
+        video = { item, active -> EncryptedVideoPlayer(store, item, active) },
+        dragToCloseDirection = prefs.dismissDirection, locator = locator, animate = prefs.animate,
+        onClose = onClose
+    )
 }
+
+/** The photo viewer choices from Lumora's Settings. */
+private class ViewerPrefs(val dismissDirection: String, val animate: Boolean)
 
 @Composable
-private fun ZoomableBitmap(bitmap: ImageBitmap, description: String) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    val state = rememberTransformableState { zoom, pan, _ ->
-        scale = (scale * zoom).coerceIn(1f, 5f)
-        offset = if (scale > 1f) offset + pan else Offset.Zero
+private fun rememberViewerPrefs(): ViewerPrefs {
+    val context = LocalContext.current
+    return remember {
+        val settings = context.getSharedPreferences("lumora_settings", android.content.Context.MODE_PRIVATE)
+        ViewerPrefs(settings.getString("photo_dismiss_direction", "down") ?: "down", settings.getBoolean("motion_photos", true))
     }
-    Image(bitmap, description, contentScale = ContentScale.Fit,
-        modifier = Modifier.fillMaxSize()
-            .graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }
-            .transformable(state, enabled = scale > 1f)
-            .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = { if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f })
-            })
 }
 
-/** Plays an encrypted video by decrypting 64 KiB segments on demand; no plaintext file is written. */
 @Composable
 private fun EncryptedVideoPlayer(store: PrivateSpaceStore, item: PrivateSpaceStore.Item, active: Boolean) {
     var player by remember(item.id) { mutableStateOf<MediaPlayer?>(null) }
