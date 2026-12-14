@@ -16,11 +16,13 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -38,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
@@ -94,6 +97,34 @@ class ThumbnailLocator {
     fun thumbnailKey(key: String): MemoryCache.Key? = thumbnailKeys[key]
 }
 
+/**
+ * Attaches a lazy grid to [locator]: the viewer can then find a tile's bounds and scroll the grid
+ * to an item. [indexOf] maps an item key to its index in the grid, headers included.
+ */
+@Composable
+fun Modifier.thumbnailSource(locator: ThumbnailLocator?, gridState: LazyGridState, indexOf: (String) -> Int?): Modifier {
+    if (locator == null) return this
+    val view = LocalView.current
+    val inWindow = remember { floatArrayOf(0f, 0f) }
+    val currentIndexOf by rememberUpdatedState(indexOf)
+    DisposableEffect(locator, gridState) {
+        val owner = Any()
+        locator.attach(owner,
+            find = { key ->
+                gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.let { item ->
+                    val origin = view.windowOriginOnScreen() + Offset(inWindow[0], inWindow[1])
+                    Rect(origin + Offset(item.offset.x.toFloat(), item.offset.y.toFloat()),
+                        Size(item.size.width.toFloat(), item.size.height.toFloat()))
+                }
+            },
+            reveal = { key ->
+                if (gridState.layoutInfo.visibleItemsInfo.none { it.key == key }) currentIndexOf(key)?.let { gridState.scrollToItem(it) }
+            })
+        onDispose { locator.detach(owner) }
+    }
+    return onGloballyPositioned { val p = it.positionInWindow(); inWindow[0] = p.x; inWindow[1] = p.y }
+}
+
 /** Where this view's window sits on screen, so bounds from two windows can be compared. */
 internal fun View.windowOriginOnScreen(): Offset {
     val screen = IntArray(2); val window = IntArray(2)
@@ -145,24 +176,36 @@ private fun pageFrame(
         (heroCenter.y - center.y) * dragScale + drag, alpha, clip)
 }
 
+/** What a viewer page shows: the picture to draw, and whether it is still loading or failed. */
+class ViewerMedia(val painter: Painter, val loading: Boolean = false, val error: String? = null)
+
+/**
+ * Full-screen pager for pictures and videos. With a [locator], an item grows out of its grid tile
+ * when it opens and shrinks back into its tile when it closes.
+ */
 @Composable
-fun PhotoViewer(
-    photos: List<GalleryPhoto>,
+fun <T> MediaViewer(
+    items: List<T>,
     initialKey: String,
+    keyOf: (T) -> String,
+    nameOf: (T) -> String,
+    isVideo: (T) -> Boolean,
+    media: @Composable (T) -> ViewerMedia,
+    video: @Composable (item: T, active: Boolean) -> Unit,
     dragToCloseDirection: String = "down",
     locator: ThumbnailLocator? = null,
     animate: Boolean = true,
+    onShare: ((T) -> Unit)? = null,
     onClose: () -> Unit
 ) {
-    if (photos.isEmpty()) return
-    val initialPage = remember(photos, initialKey) {
-        photos.indexOfFirst { it.key == initialKey }.coerceAtLeast(0)
+    if (items.isEmpty()) return
+    val initialPage = remember(items, initialKey) {
+        items.indexOfFirst { keyOf(it) == initialKey }.coerceAtLeast(0)
     }
     val pagerState = rememberPagerState(
         initialPage = initialPage,
-        pageCount = { photos.size }
+        pageCount = { items.size }
     )
-    val context = LocalContext.current
     // Keep zoom state observable by the pager. A zoomed image owns horizontal drags;
     // the pager is only allowed to page when the current image is at its fit scale.
     val zoomScales = remember { mutableStateMapOf<String, Float>() }
@@ -185,7 +228,7 @@ fun PhotoViewer(
         closing = true
         if (!animate) { currentOnClose(); return }
         scope.launch {
-            val key = photos[pagerState.currentPage].key
+            val key = keyOf(items[pagerState.currentPage])
             heroPage = pagerState.currentPage
             if (locator != null) {
                 // The grid may need to scroll to this photo first; give it two frames to lay out.
@@ -245,22 +288,20 @@ fun PhotoViewer(
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
-                userScrollEnabled = !closing && (zoomScales[photos[pagerState.currentPage].key] ?: 1f) <= 1.001f,
-                key = { page -> photos[page].key }
+                userScrollEnabled = !closing && (zoomScales[keyOf(items[pagerState.currentPage])] ?: 1f) <= 1.001f,
+                key = { page -> keyOf(items[page]) }
             ) { page ->
-                val photo = photos[page]
+                val photo = items[page]
+                val photoKey = keyOf(photo)
+                val photoIsVideo = isVideo(photo)
                 val isHero = page == heroPage
-                val painter = rememberAsyncImagePainter(
-                    remember(photo.key) {
-                        ImageRequest.Builder(context).data(photo.uri)
-                            .placeholderMemoryCacheKey(locator?.thumbnailKey(photo.key)).build()
-                    }
-                )
-                var scale by remember(photo.key) { mutableFloatStateOf(1f) }
+                val shown = media(photo)
+                val painter = shown.painter
+                var scale by remember(photoKey) { mutableFloatStateOf(1f) }
                 // Primitive state keeps pan updates cheap; graphicsLayer observes these
                 // values directly, avoiding a full composable recomposition per pointer move.
-                var offsetX by remember(photo.key) { mutableFloatStateOf(0f) }
-                var offsetY by remember(photo.key) { mutableFloatStateOf(0f) }
+                var offsetX by remember(photoKey) { mutableFloatStateOf(0f) }
+                var offsetY by remember(photoKey) { mutableFloatStateOf(0f) }
                 fun clampPan(w: Float, h: Float) {
                     val maxX = w * (scale - 1f) / 2f
                     val maxY = h * (scale - 1f) / 2f
@@ -271,7 +312,7 @@ fun PhotoViewer(
                 val transformState = rememberTransformableState { zoomChange, panChange, _ ->
                     val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
                     scale = nextScale
-                    zoomScales[photo.key] = nextScale
+                    zoomScales[photoKey] = nextScale
                     if (nextScale > 1f) {
                         offsetX += panChange.x
                         offsetY += panChange.y
@@ -303,7 +344,7 @@ fun PhotoViewer(
                 ) {
                     Image(
                         painter = painter,
-                        contentDescription = photo.name,
+                        contentDescription = nameOf(photo),
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
@@ -313,9 +354,9 @@ fun PhotoViewer(
                                 translationX = offsetX
                                 translationY = offsetY
                             }
-                            .transformable(transformState, enabled = scale > 1f && !photo.isVideo)
-                            .pointerInput(photo.key, scale <= 1.001f, dragToCloseDirection, closing) {
-                                if (scale > 1.001f || dragToCloseDirection == "off" || closing || photo.isVideo) return@pointerInput
+                            .transformable(transformState, enabled = scale > 1f && !photoIsVideo)
+                            .pointerInput(photoKey, scale <= 1.001f, dragToCloseDirection, closing) {
+                                if (scale > 1.001f || dragToCloseDirection == "off" || closing || photoIsVideo) return@pointerInput
                                 var total = 0f
                                 val tracker = VelocityTracker()
                                 val threshold = 110.dp.toPx()
@@ -348,8 +389,8 @@ fun PhotoViewer(
                                     }
                                 )
                             }
-                            .pointerInput(photo.key) {
-                                if (photo.isVideo) return@pointerInput
+                            .pointerInput(photoKey) {
+                                if (photoIsVideo) return@pointerInput
                                 detectTapGestures(onDoubleTap = { tap ->
                                     // Zoom in on the spot that was tapped, or ease back to fit.
                                     val from = scale; val to = if (scale > 1.01f) 1f else 2.5f
@@ -362,36 +403,20 @@ fun PhotoViewer(
                                             scale = lerpF(from, to, t)
                                             offsetX = lerpF(startX, endX, t)
                                             offsetY = lerpF(startY, endY, t)
-                                            zoomScales[photo.key] = scale
+                                            zoomScales[photoKey] = scale
                                         }
                                     }
                                 })
                             }
                     )
                     // A video plays only once it is fully open, so the still frame can do the motion.
-                    if (photo.isVideo && !(isHero && (closing || !heroSettled))) {
-                        var videoView by remember(photo.key) { mutableStateOf<VideoView?>(null) }
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize(),
-                            factory = { viewContext ->
-                                VideoView(viewContext).apply {
-                                    videoView = this
-                                    setVideoURI(photo.uri)
-                                    setMediaController(MediaController(viewContext).also { it.setAnchorView(this) })
-                                    setOnPreparedListener { start() }
-                                }
-                            },
-                            update = { view ->
-                                if (view.tag != photo.uri.toString()) {
-                                    view.tag = photo.uri.toString()
-                                    view.setVideoURI(photo.uri)
-                                }
-                            }
-                        )
-                        DisposableEffect(photo.key) {
-                            onDispose { videoView?.stopPlayback() }
-                        }
+                    if (photoIsVideo && !(isHero && (closing || !heroSettled))) {
+                        video(photo, page == pagerState.currentPage)
                     }
+                    if (shown.error != null) Text(shown.error, color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp,
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp))
+                    else if (shown.loading && aspect() == null) CircularProgressIndicator(
+                        Modifier.align(Alignment.Center).size(32.dp), color = Color.White, strokeWidth = 2.5.dp)
                 }
             }
 
@@ -408,22 +433,12 @@ fun PhotoViewer(
                     Icon(Icons.Rounded.ArrowBack, contentDescription = "Close viewer", tint = Color.White)
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(photos[pagerState.currentPage].name, color = Color.White,
+                    Text(nameOf(items[pagerState.currentPage]), color = Color.White,
                         fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                    Text("${pagerState.currentPage + 1} of ${photos.size}",
+                    Text("${pagerState.currentPage + 1} of ${items.size}",
                         color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
                 }
-                IconButton(onClick = {
-                    val share = Intent(Intent.ACTION_SEND).apply {
-                        type = photos[pagerState.currentPage].mimeType
-                        val uri = photos[pagerState.currentPage].uri
-                        // A file:// address can't be shared; hand other apps a content address instead.
-                        putExtra(Intent.EXTRA_STREAM, if (uri.scheme == "file") androidx.core.content.FileProvider.getUriForFile(
-                            context, "${context.packageName}.files", java.io.File(uri.path.orEmpty())) else uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    context.startActivity(Intent.createChooser(share, "Share photo"))
-                }) {
+                if (onShare != null) IconButton(onClick = { onShare(items[pagerState.currentPage]) }) {
                     Icon(Icons.Rounded.Share, contentDescription = "Share photo", tint = Color.White)
                 }
             }
@@ -437,4 +452,64 @@ fun PhotoViewer(
             }
         }
     }
+}
+
+@Composable
+fun PhotoViewer(
+    photos: List<GalleryPhoto>,
+    initialKey: String,
+    dragToCloseDirection: String = "down",
+    locator: ThumbnailLocator? = null,
+    animate: Boolean = true,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    MediaViewer(
+        items = photos, initialKey = initialKey,
+        keyOf = { it.key }, nameOf = { it.name }, isVideo = { it.isVideo },
+        media = { photo ->
+            // The tile's cached thumbnail shows at once, so the photo can animate while the full one loads.
+            val painter = rememberAsyncImagePainter(remember(photo.key) {
+                ImageRequest.Builder(context).data(photo.uri)
+                    .placeholderMemoryCacheKey(locator?.thumbnailKey(photo.key)).build()
+            })
+            ViewerMedia(painter)
+        },
+        video = { photo, _ ->
+                var videoView by remember(photo.key) { mutableStateOf<VideoView?>(null) }
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { viewContext ->
+                        VideoView(viewContext).apply {
+                            videoView = this
+                            setVideoURI(photo.uri)
+                            setMediaController(MediaController(viewContext).also { it.setAnchorView(this) })
+                            setOnPreparedListener { start() }
+                        }
+                    },
+                    update = { view ->
+                        if (view.tag != photo.uri.toString()) {
+                            view.tag = photo.uri.toString()
+                            view.setVideoURI(photo.uri)
+                        }
+                    }
+                )
+                DisposableEffect(photo.key) {
+                    onDispose { videoView?.stopPlayback() }
+                }
+        },
+        dragToCloseDirection = dragToCloseDirection, locator = locator, animate = animate,
+        onShare = { photo ->
+            val share = Intent(Intent.ACTION_SEND).apply {
+                        type = photo.mimeType
+                        val uri = photo.uri
+                        // A file:// address can't be shared; hand other apps a content address instead.
+                        putExtra(Intent.EXTRA_STREAM, if (uri.scheme == "file") androidx.core.content.FileProvider.getUriForFile(
+                            context, "${context.packageName}.files", java.io.File(uri.path.orEmpty())) else uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+            context.startActivity(Intent.createChooser(share, "Share photo"))
+        },
+        onClose = onClose
+    )
 }

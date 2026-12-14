@@ -1062,8 +1062,6 @@ private fun PhotoGrid(
         else photos.groupBy { monthFormat.format(Date(it.dateSeconds * 1000)) }.toList()
     }
     val gridState = rememberLazyGridState()
-    val gridInWindow = remember { floatArrayOf(0f, 0f) }
-    val view = LocalView.current
     // Grid position of each photo, so the viewer can scroll back to the one it closes on.
     val indexByKey = remember(sections) {
         val map = HashMap<String, Int>(photos.size * 2)
@@ -1071,24 +1069,8 @@ private fun PhotoGrid(
         sections.forEach { (title, items) -> if (title.isNotEmpty()) index++; items.forEach { map[it.key] = index++ } }
         map
     }
-    if (locator != null) DisposableEffect(locator, gridState, indexByKey) {
-        val owner = Any()
-        locator.attach(owner,
-            find = { key ->
-                gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.let { item ->
-                    val origin = view.windowOriginOnScreen() + Offset(gridInWindow[0], gridInWindow[1])
-                    Rect(origin + Offset(item.offset.x.toFloat(), item.offset.y.toFloat()),
-                        Size(item.size.width.toFloat(), item.size.height.toFloat()))
-                }
-            },
-            reveal = { key ->
-                val visible = gridState.layoutInfo.visibleItemsInfo.any { it.key == key }
-                if (!visible) indexByKey[key]?.let { gridState.scrollToItem(it) }
-            })
-        onDispose { locator.detach(owner) }
-    }
     LazyVerticalGrid(GridCells.Adaptive(112.dp), state = gridState,
-        modifier = Modifier.fillMaxSize().onGloballyPositioned { val p = it.positionInWindow(); gridInWindow[0] = p.x; gridInWindow[1] = p.y },
+        modifier = Modifier.fillMaxSize().thumbnailSource(locator, gridState) { indexByKey[it] },
         contentPadding = PaddingValues(start = 3.dp, end = 3.dp, bottom = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         sections.forEach { (title, items) ->
