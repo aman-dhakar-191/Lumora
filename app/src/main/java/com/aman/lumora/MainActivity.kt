@@ -1241,7 +1241,7 @@ private fun screenTransition(from: String, to: String): ContentTransform {
             (slideOutHorizontally(slide) { it / 4 } + fadeOut(tween(140)))
         else -> (fadeIn(tween(220, delayMillis = 60)) + scaleIn(tween(260, delayMillis = 60), initialScale = 0.98f)) togetherWith
             fadeOut(tween(110))
-    }.using(SizeTransform(clip = false))
+    }
 }
 
 private fun View.thresholdHaptic(reached: Boolean) {
