@@ -40,7 +40,9 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
         val relativePath: String,
         val file: File,
         val isVideo: Boolean,
-        val sha256: String?
+        val sha256: String?,
+        /** Where an item added straight into an album came from (e.g. DCIM/Camera), for moving it back. */
+        val originPath: String = ""
     )
 
     /** One source file that was encrypted and verified, kept until the owner confirms deleting it. */
@@ -75,7 +77,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
             val file = File(root, item.optString("storedName"))
             if (!file.isFile) null else Item(item.getString("id"), albumId, item.getString("name"),
                 item.optString("relativePath"), file, isVideoName(item.getString("name")),
-                item.optString("sha256").takeIf { it.isNotBlank() })
+                item.optString("sha256").takeIf { it.isNotBlank() }, item.optString("originPath"))
         }
     }
 
@@ -165,6 +167,86 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
             albumDir.deleteRecursively()
             throw error
         }
+    }
+
+    /**
+     * Encrypts more photos into an existing private album, so the album never has to leave
+     * Private Space. Each item is encrypted, decrypted again and checked before the album index
+     * changes; if anything fails, only the new encrypted files are removed and the album stays
+     * as it was. Originals are untouched here: the caller removes them after this returns.
+     */
+    @Synchronized
+    fun addToAlbum(
+        albumId: String,
+        photos: List<GalleryPhoto>,
+        onProgress: (done: Int, total: Int, phase: String) -> Unit = { _, _, _ -> }
+    ): ImportResult {
+        val sources = photos.distinctBy { it.key }
+        require(sources.isNotEmpty()) { "Pick at least one photo or video" }
+        require(albums().any { it.id == albumId }) { "That private album no longer exists" }
+        val albumDir = File(root, albumId).apply { mkdirs() }
+        val written = mutableListOf<File>()
+        val newIds = mutableSetOf<String>()
+        var indexed = false
+        try {
+            val entries = JSONArray()
+            val verified = mutableListOf<VerifiedSource>()
+            sources.forEachIndexed { i, photo ->
+                onProgress(i, sources.size, "Encrypting")
+                val photoId = UUID.randomUUID().toString()
+                val destination = File(albumDir, "$photoId.lumora")
+                val partial = File(albumDir, "$photoId.part")
+                written += partial
+                val result = context.contentResolver.openInputStream(photo.uri)?.use { input ->
+                    FileOutputStream(partial).use { out ->
+                        SecureMediaFormat.encrypt(input, out, wrapper).also { out.fd.sync() }
+                    }
+                } ?: error("Couldn't read ${photo.name}")
+                written += destination
+                check(partial.renameTo(destination)) { "Couldn't save ${photo.name}" }
+                onProgress(i, sources.size, "Verifying")
+                val (plainLength, hash) = SecureMediaFormat.sha256Of(destination, wrapper)
+                check(plainLength == result.plainLength && hash == result.sha256) {
+                    "${photo.name} didn't verify after encryption, so nothing was added"
+                }
+                entries.put(JSONObject()
+                    .put("id", photoId)
+                    .put("name", photo.name)
+                    .put("relativePath", "")
+                    .put("originPath", photo.folderPath.trim('/').replace('\\', '/'))
+                    .put("storedName", "$albumId/${destination.name}")
+                    .put("size", result.plainLength)
+                    .put("sha256", result.sha256))
+                newIds += photoId
+                verified += VerifiedSource(photo.uri, photo.name, result.plainLength, photo.dateSeconds, photoId, result.sha256)
+            }
+            onProgress(sources.size, sources.size, "Saving")
+            val index = readIndex()
+            val album = index.optJSONArray("albums").objects().firstOrNull { it.optString("id") == albumId }
+                ?: error("That private album no longer exists")
+            val list = album.optJSONArray("photos") ?: JSONArray().also { album.put("photos", it) }
+            for (i in 0 until entries.length()) list.put(entries.getJSONObject(i))
+            writeIndex(index)
+            indexed = true
+            // Read the index back: every new item must be there before any original may be deleted.
+            val saved = items(albumId).map { it.id }.toSet()
+            check(saved.containsAll(newIds)) { "The private album didn't save correctly, so nothing was added" }
+            val updated = albums().first { it.id == albumId }
+            return ImportResult(updated, verified, updated.name, Uri.EMPTY)
+        } catch (error: Throwable) {
+            if (indexed) runCatching { removeItems(albumId, newIds) }
+            written.forEach { it.delete() }
+            throw error
+        }
+    }
+
+    private fun removeItems(albumId: String, ids: Set<String>) {
+        val index = readIndex()
+        val album = index.optJSONArray("albums").objects().firstOrNull { it.optString("id") == albumId } ?: return
+        val kept = JSONArray()
+        album.optJSONArray("photos").objects().forEach { if (it.optString("id") !in ids) kept.put(it) }
+        album.put("photos", kept)
+        writeIndex(index)
     }
 
     /**
@@ -385,8 +467,10 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
                 val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
                     ?: if (item.isVideo) "video/*" else "image/*"
                 val collection = if (item.isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                val relativePath = (if (item.isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES) +
-                    "/Lumora/" + album.name.replace('/', '_').ifBlank { "Restored" } + "/"
+                val relativePath = originalFolder(item)
+                    ?: ((if (item.isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES) +
+                        "/Lumora/" + album.name.replace('/', '_').ifBlank { "Restored" } + "/" +
+                        item.relativePath.trim('/').let { if (it.isEmpty()) "" else "$it/" })
                 val values = android.content.ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, item.name)
                     put(MediaStore.MediaColumns.MIME_TYPE, mime)
@@ -442,6 +526,19 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
             restored.forEach { runCatching { context.contentResolver.delete(it, null, null) } }
             throw error
         }
+    }
+
+    /**
+     * The phone folder an item came from (e.g. DCIM/Camera/), when it is one the media library
+     * accepts for that kind of file; otherwise null, and the item goes to Pictures/Lumora or Movies/Lumora.
+     */
+    private fun originalFolder(item: Item): String? {
+        val path = item.originPath.ifBlank { item.relativePath }.trim('/')
+        if (path.isEmpty() || path.split('/').any { it == ".." || it.isBlank() }) return null
+        val top = path.substringBefore('/')
+        val allowed = if (item.isVideo) setOf(Environment.DIRECTORY_DCIM, Environment.DIRECTORY_MOVIES, Environment.DIRECTORY_PICTURES)
+            else setOf(Environment.DIRECTORY_DCIM, Environment.DIRECTORY_PICTURES)
+        return if (top in allowed) "$path/" else null
     }
 
     private fun restore(item: Item, target: DocumentFile): Boolean {

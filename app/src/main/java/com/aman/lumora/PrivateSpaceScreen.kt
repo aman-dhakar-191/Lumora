@@ -16,6 +16,7 @@ import android.view.TextureView
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -25,6 +26,7 @@ import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -91,7 +93,12 @@ private object PrivateThumbnails {
 @Composable
 fun PrivateSpaceScreen(
     onRestoreToLumora: (PrivateSpaceStore.Album, List<Uri>) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    galleryPhotos: List<GalleryPhoto> = emptyList(),
+    incoming: List<GalleryPhoto> = emptyList(),
+    incomingFromShare: Boolean = false,
+    onIncomingHandled: () -> Unit = {},
+    onOriginalsChanged: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
@@ -134,7 +141,9 @@ fun PrivateSpaceScreen(
         if (!unlocked) LockedView(availability, lockError, onUnlock = ::unlock, onClose = onClose,
             onOpenSettings = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) })
         else UnlockedPrivateSpace(store, onRestoreToLumora,
-            onLock = { unlocked = false; PrivateThumbnails.cache.evictAll() }, onClose = onClose)
+            onLock = { unlocked = false; PrivateThumbnails.cache.evictAll() }, onClose = onClose,
+            galleryPhotos = galleryPhotos, incoming = incoming, incomingFromShare = incomingFromShare,
+            onIncomingHandled = onIncomingHandled, onOriginalsChanged = onOriginalsChanged)
     }
 }
 
@@ -186,14 +195,28 @@ private sealed interface PrivateView {
     data object Home : PrivateView
     data class Encrypted(val album: PrivateSpaceStore.Album) : PrivateView
     data class HiddenStored(val id: String) : PrivateView
+    /** Picking normal photos to encrypt; [target] null means "choose the album afterwards". */
+    data class Picker(val target: PrivateSpaceStore.Album?) : PrivateView
+    data object Settings : PrivateView
 }
+
+/** Photos waiting for the owner to choose which private album they go into. */
+private data class PendingAdd(val photos: List<GalleryPhoto>, val fromShare: Boolean)
+
+/** Originals Android has been asked to delete after they were encrypted and verified. */
+private data class PendingOriginals(val albumName: String, val added: Int, val requested: List<Uri>, val alsoKept: Int, val directDeleted: Int)
 
 @Composable
 private fun UnlockedPrivateSpace(
     store: PrivateSpaceStore,
     onRestoreToLumora: (PrivateSpaceStore.Album, List<Uri>) -> Unit,
     onLock: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    galleryPhotos: List<GalleryPhoto>,
+    incoming: List<GalleryPhoto>,
+    incomingFromShare: Boolean,
+    onIncomingHandled: () -> Unit,
+    onOriginalsChanged: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -206,11 +229,14 @@ private fun UnlockedPrivateSpace(
     var progressFraction by remember { mutableFloatStateOf(0f) }
     var notice by remember { mutableStateOf<String?>(null) }
     var showImportChoice by remember { mutableStateOf(false) }
-    var decryptConfirm by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
     var restoreConfirm by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
     var decryptTarget by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
     var renameTarget by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
     var deleteTarget by remember { mutableStateOf<PrivateSpaceStore.Album?>(null) }
+    var chooseAlbumFor by remember { mutableStateOf<PendingAdd?>(null) }
+    var newAlbumFor by remember { mutableStateOf<PendingAdd?>(null) }
+    var pendingOriginals by remember { mutableStateOf<PendingOriginals?>(null) }
+    var addPhotosEnabled by remember { mutableStateOf(PrivateSpaceSettings.addPhotosEnabled(context)) }
 
     suspend fun reload() {
         albums = withContext(Dispatchers.IO) { runCatching { store.albums() }.getOrDefault(emptyList()) }
@@ -304,20 +330,20 @@ private fun UnlockedPrivateSpace(
     val restoreToLumora: (PrivateSpaceStore.Album) -> Unit = { album ->
         scope.launch {
             PrivateSpaceGuard.busy = true
-            progress = "Restoring to Lumora…"
+            progress = "Moving out of Private Space…"
             progressFraction = 0f
             try {
                 val (restoredAlbum, uris) = withContext(Dispatchers.IO) {
                     store.restoreAlbumToMediaStore(album.id) { done, total ->
-                        progress = "Restoring ${done + 1} of $total"
+                        progress = "Moving ${done + 1} of $total"
                         progressFraction = done / total.coerceAtLeast(1).toFloat()
                     }
                 }
                 reload()
                 onRestoreToLumora(restoredAlbum, uris)
-                notice = restoredAlbum.name + " restored to Lumora."
+                notice = restoredAlbum.name + " is out of Private Space and back in your galleries."
             } catch (error: Throwable) {
-                notice = error.message ?: "Restore failed. The encrypted album is still available."
+                notice = error.message ?: "Moving out failed. The album is still safe in Private Space."
             } finally {
                 progress = null
                 PrivateSpaceGuard.busy = false
@@ -353,6 +379,96 @@ private fun UnlockedPrivateSpace(
         }
     }
 
+    // Photos selected in the gallery or shared from another app arrive here once unlocked.
+    LaunchedEffect(incoming) {
+        if (incoming.isNotEmpty() && addPhotosEnabled) {
+            chooseAlbumFor = PendingAdd(incoming, incomingFromShare)
+            onIncomingHandled()
+        }
+    }
+
+    val originalsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        PrivateSpaceGuard.systemScreenOpen = false
+        val pending = pendingOriginals
+        pendingOriginals = null
+        if (pending == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val approved = result.resultCode == android.app.Activity.RESULT_OK
+            val removed = if (!approved) 0 else withContext(Dispatchers.IO) {
+                pending.requested.count { uri ->
+                    runCatching {
+                        context.contentResolver.query(uri, arrayOf("_id"), null, null, null)?.use { it.moveToFirst() } ?: true
+                    }.getOrDefault(true).not()
+                }
+            }
+            val deleted = pending.directDeleted + removed
+            val kept = pending.alsoKept + (pending.requested.size - removed)
+            notice = when {
+                !approved -> "Added ${pending.added} items to ${pending.albumName}. You didn't allow removing the originals, so they're still in your galleries."
+                kept == 0 -> "Added ${pending.added} items to ${pending.albumName}. The originals are gone from every gallery."
+                else -> "Added ${pending.added} items to ${pending.albumName}. $deleted originals were removed and $kept were kept."
+            }
+            onOriginalsChanged()
+        }
+    }
+
+    /**
+     * Encrypts [sources] into [target] (or a new album called [newName]), verifies every copy,
+     * then asks Android to remove only originals whose bytes still match their encrypted copy.
+     * Nothing is ever decrypted to shared storage here.
+     */
+    fun addPhotos(target: PrivateSpaceStore.Album?, newName: String?, sources: List<GalleryPhoto>, fromShare: Boolean) {
+        if (sources.isEmpty()) return
+        scope.launch {
+            PrivateSpaceGuard.busy = true
+            progress = "Encrypting…"
+            progressFraction = 0f
+            try {
+                val onProgress: (Int, Int, String) -> Unit = { done, total, phase ->
+                    progress = "$phase ${minOf(done + 1, total)} of $total"
+                    progressFraction = done / total.coerceAtLeast(1).toFloat()
+                }
+                val result = withContext(Dispatchers.IO) {
+                    if (target != null) store.addToAlbum(target.id, sources, onProgress)
+                    else store.importGalleryAlbum(newName?.trim()?.take(80)?.ifBlank { null } ?: "Private album", sources, onProgress = onProgress)
+                }
+                reload()
+                (view as? PrivateView.Encrypted)?.let { current -> if (current.album.id == result.album.id) view = PrivateView.Encrypted(result.album) }
+                progress = "Checking originals before removal…"
+                val safeMediaUris = if (Build.VERSION.SDK_INT >= 30) withContext(Dispatchers.IO) { store.verifiedMediaStoreSources(result).distinct() } else emptyList()
+                // Files shared from other apps belong to those apps, so only media-library originals are ever removed.
+                val direct = if (fromShare) PrivateSpaceStore.DeleteResult(0, result.verifiedSources.count { it.uri !in safeMediaUris })
+                else withContext(Dispatchers.IO) {
+                    store.deleteVerifiedGallerySources(result, onProgress = { done, total ->
+                        progress = "Removing originals ${done + 1} of $total"
+                        progressFraction = done / total.coerceAtLeast(1).toFloat()
+                    }, skipUris = safeMediaUris.toSet())
+                }
+                val added = result.verifiedSources.size
+                if (Build.VERSION.SDK_INT >= 30 && safeMediaUris.isNotEmpty()) {
+                    val request = withContext(Dispatchers.IO) {
+                        android.provider.MediaStore.createDeleteRequest(context.contentResolver, safeMediaUris)
+                    }
+                    pendingOriginals = PendingOriginals(result.album.name, added, safeMediaUris, direct.kept, direct.deleted)
+                    PrivateSpaceGuard.systemScreenOpen = true
+                    originalsLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                } else {
+                    notice = when {
+                        direct.kept == 0 -> "Added $added items to ${result.album.name}. The originals are gone from every gallery."
+                        fromShare -> "Added $added items to ${result.album.name}. The files you shared are still in the app they came from."
+                        else -> "Added $added items to ${result.album.name}. ${direct.kept} originals were kept because Android or their app didn't allow removing them."
+                    }
+                    onOriginalsChanged()
+                }
+            } catch (error: Throwable) {
+                notice = error.message ?: "Adding failed. Nothing was changed."
+            } finally {
+                progress = null
+                PrivateSpaceGuard.busy = false
+            }
+        }
+    }
+
     fun startImport() {
         showImportChoice = false
         PrivateSpaceGuard.systemScreenOpen = true
@@ -361,7 +477,32 @@ private fun UnlockedPrivateSpace(
 
     when (val current = view) {
         is PrivateView.Encrypted -> {
-            EncryptedAlbumView(store, current.album, onBack = { view = PrivateView.Home }, onLock = onLock)
+            EncryptedAlbumView(store, current.album, onBack = { view = PrivateView.Home }, onLock = onLock,
+                busy = progress != null, progress = progress, progressFraction = progressFraction, notice = notice,
+                onDismissNotice = { notice = null },
+                onAddPhotos = if (addPhotosEnabled) ({ view = PrivateView.Picker(current.album) }) else null)
+            return
+        }
+        is PrivateView.Picker -> {
+            GalleryPickerView(galleryPhotos, current.target?.name,
+                onCancel = { view = current.target?.let { PrivateView.Encrypted(it) } ?: PrivateView.Home },
+                onDone = { picked ->
+                    val target = current.target
+                    if (target != null) {
+                        view = PrivateView.Encrypted(target)
+                        addPhotos(target, null, picked, fromShare = false)
+                    } else {
+                        view = PrivateView.Home
+                        chooseAlbumFor = PendingAdd(picked, fromShare = false)
+                    }
+                })
+            return
+        }
+        PrivateView.Settings -> {
+            PrivateSettingsView(addPhotosEnabled, onAddPhotosChange = { on ->
+                addPhotosEnabled = on
+                PrivateSpaceSettings.setAddPhotosEnabled(context, on)
+            }, onBack = { view = PrivateView.Home })
             return
         }
         is PrivateView.HiddenStored -> {
@@ -382,14 +523,21 @@ private fun UnlockedPrivateSpace(
                 Text("Private Space", color = LumoraColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 Text("Encrypted · hidden from every gallery, Lumora included · locks when you leave", color = LumoraColors.TextSecondary, fontSize = 12.sp)
             }
+            IconButton(onClick = { view = PrivateView.Settings }) { Icon(Icons.Rounded.Settings, "Private Space settings", tint = LumoraColors.TextPrimary) }
             IconButton(onClick = onLock) { Icon(Icons.Rounded.Lock, "Lock now", tint = LumoraColors.Accent) }
         }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
-                Button(onClick = { showImportChoice = true }, enabled = progress == null,
-                    modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(16.dp)) {
-                    Icon(Icons.Rounded.CreateNewFolder, null); Spacer(Modifier.width(10.dp)); Text("Add a folder")
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (addPhotosEnabled) Button(onClick = { view = PrivateView.Picker(null) }, enabled = progress == null,
+                        modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) {
+                        Icon(Icons.Rounded.AddPhotoAlternate, null); Spacer(Modifier.width(8.dp)); Text("Add photos")
+                    }
+                    OutlinedButton(onClick = { showImportChoice = true }, enabled = progress == null,
+                        modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) {
+                        Icon(Icons.Rounded.CreateNewFolder, null); Spacer(Modifier.width(8.dp)); Text("Add a folder")
+                    }
                 }
             }
             progress?.let { text ->
@@ -434,10 +582,8 @@ private fun UnlockedPrivateSpace(
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
                             onClick = { menu = false; renameTarget = album })
-                        DropdownMenuItem(text = { Text("Restore to Lumora") }, leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null) },
+                        DropdownMenuItem(text = { Text("Move out of Private Space") }, leadingIcon = { Icon(Icons.Rounded.LockOpen, null) },
                             enabled = progress == null, onClick = { menu = false; restoreConfirm = album })
-                        DropdownMenuItem(text = { Text("Decrypt to folder") }, leadingIcon = { Icon(Icons.Rounded.LockOpen, null) },
-                            enabled = progress == null, onClick = { menu = false; decryptConfirm = album })
                         DropdownMenuItem(text = { Text("Delete for good", color = LumoraColors.Danger) },
                             leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = LumoraColors.Danger) },
                             onClick = { menu = false; deleteTarget = album })
@@ -468,6 +614,20 @@ private fun UnlockedPrivateSpace(
                     }
                 }
             }
+        }
+    }
+
+    chooseAlbumFor?.let { pending ->
+        ChoosePrivateAlbumDialog(albums, pending,
+            onDismiss = { chooseAlbumFor = null },
+            onPick = { album -> chooseAlbumFor = null; addPhotos(album, null, pending.photos, pending.fromShare) },
+            onNew = { chooseAlbumFor = null; newAlbumFor = pending })
+    }
+
+    newAlbumFor?.let { pending ->
+        NameDialog("New private album", "", "Encrypt", onDismiss = { newAlbumFor = null }) { name ->
+            newAlbumFor = null
+            addPhotos(null, name, pending.photos, pending.fromShare)
         }
     }
 
@@ -507,37 +667,27 @@ private fun UnlockedPrivateSpace(
     restoreConfirm?.let { album ->
         AlertDialog(
             onDismissRequest = { restoreConfirm = null },
-            icon = { Icon(Icons.Rounded.PhotoLibrary, null, tint = LumoraColors.Accent) },
-            title = { Text("Restore \"${album.name}\" to Lumora?") },
-            text = { Text("Lumora will decrypt and verify all ${album.itemCount} items, put them back in the phone's media library, and restore the original Lumora album. The encrypted copy is kept unless every item verifies.") },
+            icon = { Icon(Icons.Rounded.LockOpen, null, tint = LumoraColors.Accent) },
+            title = { Text("Move \"${album.name}\" out of Private Space?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Lumora decrypts all ${album.itemCount} items and puts them back where they came from, so they show in your galleries again. " +
+                        "Each file is checked, and the encrypted copy is removed only when every file checks out.")
+                    TextButton(enabled = progress == null, contentPadding = PaddingValues(0.dp), onClick = {
+                        restoreConfirm = null
+                        decryptTarget = album
+                        PrivateSpaceGuard.systemScreenOpen = true
+                        decryptPicker.launch(null)
+                    }) { Text("Choose a different folder") }
+                }
+            },
             confirmButton = {
                 TextButton(enabled = progress == null, onClick = {
                     restoreConfirm = null
                     restoreToLumora(album)
-                }) { Text("Restore to Lumora") }
+                }) { Text("Move back") }
             },
             dismissButton = { TextButton(onClick = { restoreConfirm = null }) { Text("Cancel") } }
-        )
-    }
-
-    decryptConfirm?.let { album ->
-        AlertDialog(
-            onDismissRequest = { decryptConfirm = null },
-            icon = { Icon(Icons.Rounded.LockOpen, null, tint = LumoraColors.Accent) },
-            title = { Text("Decrypt \"${album.name}\"?") },
-            text = {
-                Text("Pick a folder (or make a new one) for the ${album.itemCount} items. Each file is checked after it's written. " +
-                    "The encrypted album is removed only when every file checks out, and the photos then show in your galleries again.")
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    decryptConfirm = null
-                    decryptTarget = album
-                    PrivateSpaceGuard.systemScreenOpen = true
-                    decryptPicker.launch(null)
-                }) { Text("Choose folder") }
-            },
-            dismissButton = { TextButton(onClick = { decryptConfirm = null }) { Text("Cancel") } }
         )
     }
 
@@ -555,7 +705,7 @@ private fun UnlockedPrivateSpace(
             title = { Text("Delete \"${album.name}\" for good?") },
             text = {
                 Text("These ${album.itemCount} items exist only here, encrypted. Deleting erases them permanently and they can't be recovered. " +
-                    "To keep them, choose Decrypt instead.")
+                    "To keep them, move the album out of Private Space instead.")
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -563,7 +713,7 @@ private fun UnlockedPrivateSpace(
                     scope.launch { withContext(Dispatchers.IO) { store.deleteAlbum(album.id) }; reload() }
                 }) { Text("Delete for good", color = LumoraColors.Danger) }
             },
-            dismissButton = { TextButton(onClick = { deleteTarget = null; decryptConfirm = album }) { Text("Decrypt instead") } }
+            dismissButton = { TextButton(onClick = { deleteTarget = null; restoreConfirm = album }) { Text("Move out instead") } }
         )
     }
 }
@@ -654,12 +804,23 @@ private fun PrivateTopBar(title: String, subtitle: String, onBack: () -> Unit, a
 }
 
 @Composable
-private fun EncryptedAlbumView(store: PrivateSpaceStore, album: PrivateSpaceStore.Album, onBack: () -> Unit, onLock: () -> Unit) {
+private fun EncryptedAlbumView(
+    store: PrivateSpaceStore,
+    album: PrivateSpaceStore.Album,
+    onBack: () -> Unit,
+    onLock: () -> Unit,
+    busy: Boolean,
+    progress: String?,
+    progressFraction: Float,
+    notice: String?,
+    onDismissNotice: () -> Unit,
+    onAddPhotos: (() -> Unit)?
+) {
     var items by remember { mutableStateOf<List<PrivateSpaceStore.Item>?>(null) }
     var openIndex by remember { mutableIntStateOf(-1) }
     val locator = remember { ThumbnailLocator() }
     val gridState = rememberLazyGridState()
-    LaunchedEffect(album.id) {
+    LaunchedEffect(album.id, album.itemCount) {
         items = withContext(Dispatchers.IO) { store.items(album.id).sortedWith(compareBy({ it.relativePath.lowercase() }, { it.name.lowercase() })) }
     }
     val list = items
@@ -670,7 +831,24 @@ private fun EncryptedAlbumView(store: PrivateSpaceStore, album: PrivateSpaceStor
     BackHandler(onBack = onBack)
     Column(Modifier.fillMaxSize()) {
         PrivateTopBar(album.name, "${album.itemCount} encrypted items", onBack) {
+            if (onAddPhotos != null) IconButton(onClick = onAddPhotos, enabled = !busy) { Icon(Icons.Rounded.AddPhotoAlternate, "Add photos", tint = LumoraColors.Accent) }
             IconButton(onClick = onLock) { Icon(Icons.Rounded.Lock, "Lock now", tint = LumoraColors.Accent) }
+        }
+        progress?.let { text ->
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(14.dp)).background(LumoraColors.Surface).padding(14.dp)) {
+                Text(text, color = LumoraColors.TextPrimary, fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(progress = { progressFraction }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                Text("Keep Lumora open until this finishes.", color = LumoraColors.TextMuted, fontSize = 12.sp)
+            }
+        }
+        notice?.let { text ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(14.dp)).background(LumoraColors.Surface).padding(start = 14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(text, color = LumoraColors.Teal, fontSize = 13.sp, modifier = Modifier.weight(1f).padding(vertical = 12.dp))
+                IconButton(onClick = onDismissNotice) { Icon(Icons.Rounded.Close, "Dismiss", tint = LumoraColors.TextMuted) }
+            }
         }
         if (list == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -882,4 +1060,140 @@ private fun EncryptedVideoPlayer(store: PrivateSpaceStore, item: PrivateSpaceSto
 private fun formatTime(ms: Int): String {
     val total = ms / 1000
     return "%d:%02d".format(total / 60, total % 60)
+}
+
+
+@Composable
+private fun ChoosePrivateAlbumDialog(
+    albums: List<PrivateSpaceStore.Album>,
+    pending: PendingAdd,
+    onDismiss: () -> Unit,
+    onPick: (PrivateSpaceStore.Album) -> Unit,
+    onNew: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.EnhancedEncryption, null, tint = LumoraColors.Accent) },
+        title = { Text("Add ${pending.photos.size} to which private album?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (pending.fromShare) "Lumora encrypts and checks each item. Originals in your media library are removed only after you allow it; files from other apps stay in those apps."
+                    else "Lumora encrypts and checks each item, then asks Android to remove the originals.",
+                    color = LumoraColors.TextSecondary, fontSize = 13.sp)
+                LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item {
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(LumoraColors.SurfaceHigh).clickable(onClick = onNew).padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Add, null, tint = LumoraColors.Accent); Spacer(Modifier.width(12.dp))
+                            Text("New private album", color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    items(albums, key = { it.id }) { album ->
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(LumoraColors.Surface).clickable { onPick(album) }.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Folder, null, tint = LumoraColors.Accent); Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(album.name, color = LumoraColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${album.itemCount} items", color = LumoraColors.TextSecondary, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+/** Picks normal (unencrypted) photos and videos from the phone to move into Private Space. */
+@Composable
+private fun GalleryPickerView(
+    photos: List<GalleryPhoto>,
+    targetName: String?,
+    onCancel: () -> Unit,
+    onDone: (List<GalleryPhoto>) -> Unit
+) {
+    val chosen = remember { mutableStateListOf<String>() }
+    var folder by remember { mutableStateOf<String?>(null) }
+    val folders = remember(photos) { photos.groupBy { it.albumName }.entries.sortedByDescending { it.value.size }.map { it.key }.filter { it.isNotBlank() } }
+    val shown = remember(photos, folder) { if (folder == null) photos else photos.filter { it.albumName == folder } }
+    BackHandler(onBack = onCancel)
+    Column(Modifier.fillMaxSize()) {
+        PrivateTopBar(if (targetName != null) "Add to $targetName" else "Add photos",
+            if (chosen.isEmpty()) "Pick photos and videos to encrypt" else "${chosen.size} selected", onCancel) {
+            TextButton(enabled = chosen.isNotEmpty(), onClick = {
+                val byKey = photos.associateBy { it.key }
+                onDone(chosen.mapNotNull { byKey[it] })
+            }) { Text("Add") }
+        }
+        if (photos.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                Text("No photos to show. Allow Lumora to see your photos first.", color = LumoraColors.TextSecondary, textAlign = TextAlign.Center)
+            }
+            return@Column
+        }
+        LazyRow(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { FilterChip(selected = folder == null, onClick = { folder = null }, label = { Text("All") }) }
+            items(folders, key = { it }) { name ->
+                FilterChip(selected = folder == name, onClick = { folder = name }, label = { Text(name, maxLines = 1) })
+            }
+        }
+        LazyVerticalGrid(GridCells.Fixed(4), contentPadding = PaddingValues(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            items(shown, key = { it.key }) { photo ->
+                val isChosen = photo.key in chosen
+                Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp)).background(LumoraColors.Surface)
+                    .clickable { if (isChosen) chosen.remove(photo.key) else chosen.add(photo.key) }) {
+                    AsyncImage(photo.uri, photo.name, Modifier.fillMaxSize().graphicsLayer { if (isChosen) { scaleX = 0.88f; scaleY = 0.88f } },
+                        contentScale = ContentScale.Crop)
+                    if (photo.isVideo) Icon(Icons.Rounded.PlayCircle, "Video", tint = Color.White,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).size(20.dp))
+                    Icon(if (isChosen) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, null,
+                        tint = if (isChosen) LumoraColors.Accent else Color.White,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(22.dp))
+                }
+            }
+        }
+    }
+}
+
+/** Settings that only exist inside unlocked Private Space, kept apart from Lumora's normal Settings. */
+@Composable
+private fun PrivateSettingsView(addPhotos: Boolean, onAddPhotosChange: (Boolean) -> Unit, onBack: () -> Unit) {
+    val context = LocalContext.current
+    var shareTarget by remember { mutableStateOf(PrivateSpaceSettings.shareTargetEnabled(context)) }
+    BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxSize()) {
+        PrivateTopBar("Private Space settings", "Only shown while Private Space is unlocked", onBack)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            PrivateSwitchRow("Add photos to private albums",
+                "Adds Add photos in Private Space and a Private Space button when you select photos in the gallery. " +
+                    "Your private albums are listed only after you unlock with your screen lock.",
+                checked = addPhotos, enabled = true) { on ->
+                onAddPhotosChange(on)
+                if (!on) shareTarget = false
+            }
+            PrivateSwitchRow("Show in share menu",
+                "Adds \"Save to Private Space\" when you share photos from other apps. While this is off, it doesn't appear in any share menu.",
+                checked = shareTarget && addPhotos, enabled = addPhotos) { on ->
+                shareTarget = on
+                PrivateSpaceSettings.setShareTargetEnabled(context, on)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrivateSwitchRow(title: String, body: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
+        .clickable(enabled = enabled) { onChange(!checked) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = if (enabled) LumoraColors.TextPrimary else LumoraColors.TextMuted, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(4.dp))
+            Text(body, color = LumoraColors.TextSecondary, fontSize = 12.sp)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onChange)
+    }
 }
