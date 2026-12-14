@@ -1,13 +1,16 @@
 package com.aman.lumora
 
 import android.content.Intent
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
+import android.view.View
+import android.view.WindowManager
 import android.widget.MediaController
 import android.widget.VideoView
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
@@ -24,25 +27,131 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.compose.AsyncImage
+import androidx.compose.ui.window.DialogWindowProvider
+import coil.compose.rememberAsyncImagePainter
+import coil.memory.MemoryCache
+import coil.request.ImageRequest
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.max
+
+/**
+ * Lets the viewer find a photo's tile in the grid behind it, so a photo can grow out of its
+ * tile when it opens and shrink back into it when it closes. Only the grid on screen is
+ * attached; lookups read the grid's own layout info, so nothing runs per tile while scrolling.
+ */
+class ThumbnailLocator {
+    private var owner: Any? = null
+    private var find: ((String) -> Rect?)? = null
+    private var reveal: (suspend (String) -> Unit)? = null
+    private val thumbnailKeys = object : LinkedHashMap<String, MemoryCache.Key>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MemoryCache.Key>?) = size > 400
+    }
+
+    fun attach(owner: Any, find: (String) -> Rect?, reveal: suspend (String) -> Unit) {
+        this.owner = owner; this.find = find; this.reveal = reveal
+    }
+
+    fun detach(owner: Any) {
+        if (this.owner === owner) { this.owner = null; find = null; reveal = null }
+    }
+
+    /** The tile's bounds on screen, or null when it isn't laid out. */
+    fun boundsOnScreen(key: String): Rect? = find?.invoke(key)
+
+    /** Scrolls the grid so the tile is on screen, ready for the photo to land on it. */
+    suspend fun scrollTo(key: String) { reveal?.invoke(key) }
+
+    /** Remembers the tile's decoded image so the viewer can show it at once while the full one loads. */
+    fun rememberThumbnail(key: String, cacheKey: MemoryCache.Key?) { if (cacheKey != null) thumbnailKeys[key] = cacheKey }
+    fun thumbnailKey(key: String): MemoryCache.Key? = thumbnailKeys[key]
+}
+
+/** Where this view's window sits on screen, so bounds from two windows can be compared. */
+internal fun View.windowOriginOnScreen(): Offset {
+    val screen = IntArray(2); val window = IntArray(2)
+    getLocationOnScreen(screen); getLocationInWindow(window)
+    return Offset((screen[0] - window[0]).toFloat(), (screen[1] - window[1]).toFloat())
+}
+
+private fun lerpF(a: Float, b: Float, t: Float) = a + (b - a) * t
+
+/** The rectangle a picture of [aspect] fills when fitted inside a w × h box. */
+private fun fitRect(w: Float, h: Float, aspect: Float?): Rect {
+    if (aspect == null || aspect <= 0f || w <= 0f || h <= 0f) return Rect(0f, 0f, w, h)
+    return if (w / h > aspect) { val fw = h * aspect; Rect((w - fw) / 2f, 0f, (w + fw) / 2f, h) }
+    else { val fh = w / aspect; Rect(0f, (h - fh) / 2f, w, (h + fh) / 2f) }
+}
+
+/** One frame of the open, close and drag motion for a page, in the page's own coordinates. */
+private class PageFrame(val scale: Float, val tx: Float, val ty: Float, val alpha: Float, val clip: RoundRect?)
+
+private fun pageFrame(
+    w: Float, h: Float, aspect: Float?, tile: Rect?, hero: Boolean, progress: Float, drag: Float, tileCorner: Float
+): PageFrame {
+    val center = Offset(w / 2f, h / 2f)
+    var heroScale = 1f
+    var heroCenter = center
+    var alpha = 1f
+    var clip: RoundRect? = null
+    if (hero && tile != null && tile.width > 0f && tile.height > 0f) {
+        // Grow from the cropped square tile to the fitted photo: the clip opens from the tile's
+        // rectangle to the photo's, while the photo itself scales from "covers the tile" to "fits".
+        val fit = fitRect(w, h, aspect)
+        val startScale = max(tile.width / fit.width, tile.height / fit.height)
+        heroScale = lerpF(startScale, 1f, progress)
+        heroCenter = Offset(lerpF(tile.center.x, center.x, progress), lerpF(tile.center.y, center.y, progress))
+        if (progress < 0.999f) {
+            val visible = Rect(lerpF(tile.left, fit.left, progress), lerpF(tile.top, fit.top, progress),
+                lerpF(tile.right, fit.right, progress), lerpF(tile.bottom, fit.bottom, progress))
+            fun local(p: Offset) = center + (p - heroCenter) / heroScale
+            val corner = tileCorner * (1f - progress) / heroScale
+            clip = RoundRect(Rect(local(visible.topLeft), local(visible.bottomRight)), CornerRadius(corner, corner))
+        }
+    } else if (hero) {
+        heroScale = lerpF(0.9f, 1f, progress)
+        alpha = progress
+    }
+    val dragFraction = (abs(drag) / h.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val dragScale = 1f - 0.22f * dragFraction
+    return PageFrame(heroScale * dragScale, (heroCenter.x - center.x) * dragScale,
+        (heroCenter.y - center.y) * dragScale + drag, alpha, clip)
+}
 
 @Composable
 fun PhotoViewer(
     photos: List<GalleryPhoto>,
     initialKey: String,
     dragToCloseDirection: String = "down",
+    locator: ThumbnailLocator? = null,
+    animate: Boolean = true,
     onClose: () -> Unit
 ) {
     if (photos.isEmpty()) return
@@ -57,38 +166,108 @@ fun PhotoViewer(
     // Keep zoom state observable by the pager. A zoomed image owns horizontal drags;
     // the pager is only allowed to page when the current image is at its fit scale.
     val zoomScales = remember { mutableStateMapOf<String, Float>() }
-    val dismissOffset = remember { Animatable(0f) }
-    val gestureScope = rememberCoroutineScope()
-    val density = LocalDensity.current
+    // 0 = sitting in its grid tile, 1 = open full screen.
+    val reveal = remember { Animatable(0f) }
+    val dragY = remember { Animatable(0f) }
+    val heroSettled by remember { derivedStateOf { reveal.value >= 0.999f } }
+    var heroPage by remember { mutableIntStateOf(initialPage) }
+    var heroTile by remember { mutableStateOf<Rect?>(null) }
+    var closing by remember { mutableStateOf(false) }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    val boxOnScreen = remember { floatArrayOf(0f, 0f) }
+    val scope = rememberCoroutineScope()
+    val currentOnClose by rememberUpdatedState(onClose)
 
-    BackHandler(onBack = onClose)
+    fun toLocal(screen: Rect?): Rect? = screen?.translate(-boxOnScreen[0], -boxOnScreen[1])
+
+    fun close() {
+        if (closing) return
+        closing = true
+        if (!animate) { currentOnClose(); return }
+        scope.launch {
+            val key = photos[pagerState.currentPage].key
+            heroPage = pagerState.currentPage
+            if (locator != null) {
+                // The grid may need to scroll to this photo first; give it two frames to lay out.
+                locator.scrollTo(key)
+                withFrameNanos { }; withFrameNanos { }
+            }
+            heroTile = toLocal(locator?.boundsOnScreen(key))
+            if (heroTile != null) {
+                val motion: AnimationSpec<Float> = spring(dampingRatio = 0.9f, stiffness = 420f)
+                coroutineScope {
+                    launch { reveal.animateTo(0f, motion) }
+                    launch { dragY.animateTo(0f, motion) }
+                }
+            } else reveal.animateTo(0f, tween(170))
+            currentOnClose()
+        }
+    }
+
+    // Start growing out of the tile once the viewer knows its own size and place.
+    LaunchedEffect(boxSize) {
+        if (boxSize == IntSize.Zero || closing || reveal.value > 0f || reveal.isRunning) return@LaunchedEffect
+        if (!animate) { reveal.snapTo(1f); return@LaunchedEffect }
+        heroTile = toLocal(locator?.boundsOnScreen(initialKey))
+        val motion: AnimationSpec<Float> =
+            if (heroTile != null) spring(dampingRatio = 0.86f, stiffness = 380f) else tween(200)
+        reveal.animateTo(1f, motion)
+    }
+
     Dialog(
-        onDismissRequest = onClose,
+        onDismissRequest = ::close,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
         )
     ) {
+        val dialogView = LocalView.current
+        // The viewer draws its own backdrop and motion, so switch off the window's fade and dim.
+        DisposableEffect(dialogView) {
+            (dialogView.parent as? DialogWindowProvider)?.window?.apply {
+                setWindowAnimations(0)
+                clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            }
+            onDispose { }
+        }
         Box(
             Modifier.fillMaxSize()
-                .graphicsLayer {
-                    translationY = dismissOffset.value
-                    alpha = (1f - (kotlin.math.abs(dismissOffset.value) / size.height.coerceAtLeast(1f)) * 0.65f).coerceIn(0.25f, 1f)
+                .onGloballyPositioned { coords ->
+                    val origin = dialogView.windowOriginOnScreen() + coords.positionInWindow()
+                    boxOnScreen[0] = origin.x; boxOnScreen[1] = origin.y
+                    boxSize = coords.size
                 }
-                .background(Color.Black)
+                .drawBehind {
+                    val dragFraction = (abs(dragY.value) / (size.height * 0.5f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    drawRect(Color.Black, alpha = (reveal.value * (1f - 0.85f * dragFraction)).coerceIn(0f, 1f))
+                }
         ) {
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
-                userScrollEnabled = (zoomScales[photos[pagerState.currentPage].key] ?: 1f) <= 1.001f,
+                userScrollEnabled = !closing && (zoomScales[photos[pagerState.currentPage].key] ?: 1f) <= 1.001f,
                 key = { page -> photos[page].key }
             ) { page ->
                 val photo = photos[page]
+                val isHero = page == heroPage
+                val painter = rememberAsyncImagePainter(
+                    remember(photo.key) {
+                        ImageRequest.Builder(context).data(photo.uri)
+                            .placeholderMemoryCacheKey(locator?.thumbnailKey(photo.key)).build()
+                    }
+                )
                 var scale by remember(photo.key) { mutableFloatStateOf(1f) }
                 // Primitive state keeps pan updates cheap; graphicsLayer observes these
                 // values directly, avoiding a full composable recomposition per pointer move.
                 var offsetX by remember(photo.key) { mutableFloatStateOf(0f) }
                 var offsetY by remember(photo.key) { mutableFloatStateOf(0f) }
+                fun clampPan(w: Float, h: Float) {
+                    val maxX = w * (scale - 1f) / 2f
+                    val maxY = h * (scale - 1f) / 2f
+                    offsetX = offsetX.coerceIn(-maxX, maxX)
+                    offsetY = offsetY.coerceIn(-maxY, maxY)
+                }
+                var pageSize by remember { mutableStateOf(IntSize.Zero) }
                 val transformState = rememberTransformableState { zoomChange, panChange, _ ->
                     val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
                     scale = nextScale
@@ -96,106 +275,136 @@ fun PhotoViewer(
                     if (nextScale > 1f) {
                         offsetX += panChange.x
                         offsetY += panChange.y
+                        clampPan(pageSize.width.toFloat(), pageSize.height.toFloat())
                     } else {
                         offsetX = 0f
                         offsetY = 0f
                     }
                 }
-                if (photo.isVideo) {
-                    var videoView by remember(photo.key) { mutableStateOf<VideoView?>(null) }
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { viewContext ->
-                            VideoView(viewContext).apply {
-                                videoView = this
-                                setVideoURI(photo.uri)
-                                setMediaController(MediaController(viewContext).also { it.setAnchorView(this) })
-                                setOnPreparedListener { start() }
-                            }
-                        },
-                        update = { view ->
-                            if (view.tag != photo.uri.toString()) {
-                                view.tag = photo.uri.toString()
-                                view.setVideoURI(photo.uri)
-                            }
-                        }
-                    )
-                    DisposableEffect(photo.key) {
-                        onDispose { videoView?.stopPlayback() }
-                    }
-                } else AsyncImage(
-                    model = photo.uri,
-                    contentDescription = photo.name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
+                fun aspect(): Float? = painter.intrinsicSize.takeIf { it != Size.Unspecified && it.width > 0f && it.height > 0f }
+                    ?.let { it.width / it.height }
+                fun frame(w: Float, h: Float, corner: Float) =
+                    pageFrame(w, h, aspect(), heroTile, isHero, reveal.value, dragY.value, corner)
+
+                Box(
+                    Modifier.fillMaxSize()
+                        .onSizeChanged { pageSize = it }
                         .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offsetX
-                            translationY = offsetY
+                            val f = frame(size.width, size.height, 6.dp.toPx())
+                            scaleX = f.scale; scaleY = f.scale
+                            translationX = f.tx; translationY = f.ty
+                            alpha = f.alpha
                         }
-                        .transformable(transformState, enabled = scale > 1f)
-                        .pointerInput(photo.key, scale, dragToCloseDirection) {
-                            if (scale <= 1.001f && dragToCloseDirection != "off") {
-                                var verticalDrag = 0f
+                        .drawWithContent {
+                            val clip = frame(size.width, size.height, 6.dp.toPx()).clip
+                            if (clip == null) drawContent()
+                            else clipPath(Path().apply { addRoundRect(clip) }) { this@drawWithContent.drawContent() }
+                        }
+                ) {
+                    Image(
+                        painter = painter,
+                        contentDescription = photo.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = offsetX
+                                translationY = offsetY
+                            }
+                            .transformable(transformState, enabled = scale > 1f && !photo.isVideo)
+                            .pointerInput(photo.key, scale <= 1.001f, dragToCloseDirection, closing) {
+                                if (scale > 1.001f || dragToCloseDirection == "off" || closing || photo.isVideo) return@pointerInput
+                                var total = 0f
+                                val tracker = VelocityTracker()
+                                val threshold = 110.dp.toPx()
+                                val flingSpeed = 900.dp.toPx()
                                 detectVerticalDragGestures(
+                                    onDragStart = { total = 0f; tracker.resetTracking() },
                                     onVerticalDrag = { change, dragAmount ->
-                                        verticalDrag += dragAmount
+                                        total += dragAmount
+                                        tracker.addPosition(change.uptimeMillis, Offset(0f, total))
                                         val allowed = when (dragToCloseDirection) {
-                                            "up" -> verticalDrag <= 0f
+                                            "up" -> total <= 0f
                                             "both" -> true
-                                            else -> verticalDrag >= 0f
+                                            else -> total >= 0f
                                         }
-                                        if (allowed) {
-                                            gestureScope.launch { dismissOffset.snapTo(verticalDrag) }
-                                            change.consume()
-                                        }
+                                        scope.launch { dragY.snapTo(if (allowed) total else 0f) }
+                                        if (allowed) change.consume()
                                     },
                                     onDragEnd = {
-                                        val threshold = with(density) { 120.dp.toPx() }
+                                        val v = tracker.calculateVelocity().y
                                         val shouldClose = when (dragToCloseDirection) {
-                                            "up" -> verticalDrag <= -threshold
-                                            "both" -> kotlin.math.abs(verticalDrag) >= threshold
-                                            else -> verticalDrag >= threshold
+                                            "up" -> total < 0f && (total <= -threshold || v < -flingSpeed)
+                                            "both" -> abs(total) >= threshold || abs(v) > flingSpeed
+                                            else -> total > 0f && (total >= threshold || v > flingSpeed)
                                         }
-                                        gestureScope.launch {
-                                            if (shouldClose) {
-                                                val target = if (verticalDrag < 0f) -size.height.toFloat() else size.height.toFloat()
-                                                dismissOffset.animateTo(target, tween(180))
-                                                onClose()
-                                            } else dismissOffset.animateTo(0f, tween(220))
-                                        }
+                                        if (shouldClose) close()
+                                        else scope.launch { dragY.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 500f)) }
                                     },
                                     onDragCancel = {
-                                        verticalDrag = 0f
-                                        gestureScope.launch { dismissOffset.animateTo(0f, tween(180)) }
+                                        scope.launch { dragY.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 500f)) }
                                     }
                                 )
                             }
-                        }
-                        .pointerInput(photo.key) {
-                            detectTapGestures(onDoubleTap = {
-                                if (scale > 1f) {
-                                    scale = 1f
-                                    zoomScales[photo.key] = 1f
-                                    offsetX = 0f
-                                    offsetY = 0f
-                                } else {
-                                    scale = 2.5f
-                                    zoomScales[photo.key] = 2.5f
+                            .pointerInput(photo.key) {
+                                if (photo.isVideo) return@pointerInput
+                                detectTapGestures(onDoubleTap = { tap ->
+                                    // Zoom in on the spot that was tapped, or ease back to fit.
+                                    val from = scale; val to = if (scale > 1.01f) 1f else 2.5f
+                                    val startX = offsetX; val startY = offsetY
+                                    val w = size.width.toFloat(); val h = size.height.toFloat()
+                                    val endX = if (to == 1f) 0f else ((w / 2f - tap.x) * (to - 1f)).coerceIn(-w * (to - 1f) / 2f, w * (to - 1f) / 2f)
+                                    val endY = if (to == 1f) 0f else ((h / 2f - tap.y) * (to - 1f)).coerceIn(-h * (to - 1f) / 2f, h * (to - 1f) / 2f)
+                                    scope.launch {
+                                        animate(0f, 1f, animationSpec = spring(dampingRatio = 0.9f, stiffness = 520f)) { t, _ ->
+                                            scale = lerpF(from, to, t)
+                                            offsetX = lerpF(startX, endX, t)
+                                            offsetY = lerpF(startY, endY, t)
+                                            zoomScales[photo.key] = scale
+                                        }
+                                    }
+                                })
+                            }
+                    )
+                    // A video plays only once it is fully open, so the still frame can do the motion.
+                    if (photo.isVideo && !(isHero && (closing || !heroSettled))) {
+                        var videoView by remember(photo.key) { mutableStateOf<VideoView?>(null) }
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { viewContext ->
+                                VideoView(viewContext).apply {
+                                    videoView = this
+                                    setVideoURI(photo.uri)
+                                    setMediaController(MediaController(viewContext).also { it.setAnchorView(this) })
+                                    setOnPreparedListener { start() }
                                 }
-                            })
+                            },
+                            update = { view ->
+                                if (view.tag != photo.uri.toString()) {
+                                    view.tag = photo.uri.toString()
+                                    view.setVideoURI(photo.uri)
+                                }
+                            }
+                        )
+                        DisposableEffect(photo.key) {
+                            onDispose { videoView?.stopPlayback() }
                         }
-                )
+                    }
+                }
             }
 
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                val dragFraction = (abs(dragY.value) / (size.height * 0.25f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                alpha = (reveal.value * (1f - dragFraction)).coerceIn(0f, 1f)
+            }) {
             Row(
                 modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)
                     .statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onClose) {
+                IconButton(onClick = ::close) {
                     Icon(Icons.Rounded.ArrowBack, contentDescription = "Close viewer", tint = Color.White)
                 }
                 Column(Modifier.weight(1f)) {
@@ -225,6 +434,7 @@ fun PhotoViewer(
                 fontSize = 12.sp,
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 18.dp)
             )
+            }
         }
     }
 }

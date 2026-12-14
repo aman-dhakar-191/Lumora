@@ -11,6 +11,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import android.view.HapticFeedbackConstants
+import android.view.View
+import androidx.compose.animation.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,6 +49,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -64,6 +85,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.exp
+
+/** Which of Lumora's animations are on, from Settings > Motion. */
+private data class MotionSettings(val photos: Boolean = true, val screens: Boolean = true, val pull: Boolean = true)
 
 private data class PendingEncryptedMove(
     val album: AlbumSummary,
@@ -125,7 +150,9 @@ private fun LumoraApp() {
     var showAlbumAllPhotos by remember { mutableStateOf(false) }
     var openAlbumKey by remember { mutableStateOf<String?>(null) }
     var viewer by remember { mutableStateOf<Pair<List<GalleryPhoto>, String>?>(null) }
+    val thumbnailLocator = remember { ThumbnailLocator() }
     var privateOpen by remember { mutableStateOf(false) }
+    var privateInstantClose by remember { mutableStateOf(false) }
     val selected = remember { mutableStateListOf<String>() }
     var showAddToAlbum by remember { mutableStateOf(false) }
     var newAlbumFromSelection by remember { mutableStateOf(false) }
@@ -145,6 +172,10 @@ private fun LumoraApp() {
     var homeAlbumId by remember { mutableStateOf(settings.getString("home_album_id", "") ?: "") }
     var photoDismissDirection by remember { mutableStateOf(settings.getString("photo_dismiss_direction", "down") ?: "down") }
     var secureScreenshots by remember { mutableStateOf(settings.getBoolean("secure_screenshots", true)) }
+    var motion by remember {
+        mutableStateOf(MotionSettings(settings.getBoolean("motion_photos", true),
+            settings.getBoolean("motion_screens", true), settings.getBoolean("motion_pull", true)))
+    }
     SideEffect {
         val window = (context as? FragmentActivity)?.window ?: return@SideEffect
         if (secureScreenshots) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
@@ -227,7 +258,7 @@ private fun LumoraApp() {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && !PrivateSpaceGuard.systemScreenOpen && !PrivateSpaceGuard.busy) privateOpen = false
+            if (event == Lifecycle.Event.ON_STOP && !PrivateSpaceGuard.systemScreenOpen && !PrivateSpaceGuard.busy) { privateInstantClose = true; privateOpen = false }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
@@ -320,29 +351,6 @@ private fun LumoraApp() {
         }
     }
 
-    if (privateOpen) {
-        PrivateSpaceScreen(
-            onRestoreToLumora = { privateAlbum, restoredUris ->
-                scope.launch {
-                    refresh()
-                    val restoredKeys = photos.filter { it.uri in restoredUris }.map { it.key }
-                    if (restoredKeys.size == restoredUris.size) {
-                        updateLibrary { current ->
-                            val sourceId = privateAlbum.sourceLumoraAlbumId
-                            val existing = current.albums.firstOrNull { it.id == sourceId || it.name.equals(privateAlbum.name, ignoreCase = true) }
-                            if (existing != null) current.addTo(existing.id, restoredKeys)
-                            else current.createAlbum(privateAlbum.name, restoredKeys).first
-                        }
-                        toast("${restoredKeys.size} items restored to Lumora in ${privateAlbum.name}.")
-                    } else {
-                        toast("Files were restored, but Lumora couldn't match every item. The files remain in Pictures/Lumora or Movies/Lumora.")
-                    }
-                }
-            },
-            onClose = { privateOpen = false }
-        )
-        return
-    }
 
     Scaffold(
         containerColor = LumoraColors.Background,
@@ -406,15 +414,33 @@ private fun LumoraApp() {
                 )
             }
 
+            val screen = when {
+                !hasAccess -> "access"
+                tab == Tab.Settings -> "settings"
+                tab == Tab.Photos -> "photos"
+                openAlbum != null -> "album:${openAlbum.key}"
+                showAlbumAllPhotos -> "all"
+                showAlbumVideos -> "videos"
+                else -> "albums"
+            }
+            // Each screen is drawn from its own key, so the one leaving keeps its content while it animates out.
+            AnimatedContent(targetState = screen, modifier = Modifier.fillMaxSize(),
+                transitionSpec = { if (motion.screens) screenTransition(initialState, targetState) else EnterTransition.None togetherWith ExitTransition.None }, label = "screen") { shown ->
             when {
-                !hasAccess -> PermissionPrompt { permissionLauncher.launch(permissions) }
-                tab == Tab.Settings -> SettingsScreen(
+                shown == "access" -> PermissionPrompt { permissionLauncher.launch(permissions) }
+                shown == "settings" -> SettingsScreen(
                     albums = visibleDeviceAlbums,
                     homeAlbumMode = homeAlbumMode,
                     homeAlbumId = homeAlbumId,
                     photoDismissDirection = photoDismissDirection,
                     onPhotoDismissDirectionChange = { photoDismissDirection = it; settings.edit().putString("photo_dismiss_direction", it).apply() },
                     secureScreenshots = secureScreenshots,
+                    motion = motion,
+                    onMotionChange = {
+                        motion = it
+                        settings.edit().putBoolean("motion_photos", it.photos).putBoolean("motion_screens", it.screens)
+                            .putBoolean("motion_pull", it.pull).apply()
+                    },
                     onSecureScreenshotsChange = {
                         secureScreenshots = it
                         settings.edit().putBoolean("secure_screenshots", it).apply()
@@ -457,18 +483,22 @@ private fun LumoraApp() {
                         }
                     }
                 )
-                tab == Tab.Photos -> {
+                shown == "photos" -> {
                     PhotoGrid(filteredHomePhotos, selected, loading, grouped = search.isBlank(),
                         emptyText = if (search.isNotBlank()) "No media match \"$search\"" else "No media found",
-                        onOpen = { openPhoto(filteredHomePhotos, it) }, onLongPress = ::toggle)
+                        onOpen = { openPhoto(filteredHomePhotos, it) }, onLongPress = ::toggle, locator = thumbnailLocator)
                 }
-                openAlbum != null -> PhotoGrid(openAlbumPhotos, selected, loading, grouped = false,
-                    emptyText = if (openAlbum.kind == AlbumSummary.Kind.Lumora) "Select photos in Photos, then tap Add to album" else "This album is empty",
-                    onOpen = { openPhoto(openAlbumPhotos, it) }, onLongPress = ::toggle)
-                showAlbumAllPhotos -> PhotoGrid(albumPhotos.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) },
+                shown.startsWith("album:") -> {
+                    val album = allAlbums.firstOrNull { "album:${it.key}" == shown }
+                    val albumItems = album?.photos.orEmpty().filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
+                    PhotoGrid(albumItems, selected, loading, grouped = false,
+                        emptyText = if (album?.kind == AlbumSummary.Kind.Lumora) "Select photos in Photos, then tap Add to album" else "This album is empty",
+                        onOpen = { openPhoto(albumItems, it) }, onLongPress = ::toggle, locator = thumbnailLocator)
+                }
+                shown == "all" -> PhotoGrid(albumPhotos.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) },
                     selected, loading, grouped = search.isBlank(), emptyText = "No photos found on this device.",
-                    onOpen = { openPhoto(albumPhotos, it) }, onLongPress = ::toggle)
-                showAlbumVideos -> {
+                    onOpen = { openPhoto(albumPhotos, it) }, onLongPress = ::toggle, locator = thumbnailLocator)
+                shown == "videos" -> {
                     Column(Modifier.fillMaxSize()) {
                         if (!videoAccess) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -483,7 +513,7 @@ private fun LumoraApp() {
                         }
                         PhotoGrid(albumVideos, selected, loading, grouped = search.isBlank(),
                             emptyText = if (!videoAccess) "Allow video access to see your videos." else "No videos found on this device.",
-                            onOpen = { openPhoto(albumVideos, it) }, onLongPress = ::toggle)
+                            onOpen = { openPhoto(albumVideos, it) }, onLongPress = ::toggle, locator = thumbnailLocator)
                     }
                 }
                 else -> AlbumsScreen(
@@ -528,13 +558,49 @@ private fun LumoraApp() {
                             } else toast("Lumora couldn't reach that folder. Check it still exists.")
                         }
                     },
-                    onSecretGesture = { privateOpen = true }
+                    pullMotion = motion.pull,
+                    onSecretGesture = { privateInstantClose = false; privateOpen = true }
                 )
+            }
             }
         }
     }
 
-    viewer?.let { (list, key) -> PhotoViewer(list, key, dragToCloseDirection = photoDismissDirection, onClose = { viewer = null }) }
+    // Private Space slides down over the gallery, as if pulled from the top. When Lumora leaves
+    // the screen it closes at once, so no frame of it is left to show when the app comes back.
+    AnimatedVisibility(
+        visible = privateOpen,
+        enter = if (!motion.screens) EnterTransition.None else slideInVertically(tween(360, easing = FastOutSlowInEasing)) { -it / 3 } +
+            fadeIn(tween(260)) + scaleIn(tween(360, easing = FastOutSlowInEasing), initialScale = 0.96f, transformOrigin = TransformOrigin(0.5f, 0f)),
+        exit = if (privateInstantClose || !motion.screens) ExitTransition.None
+            else slideOutVertically(tween(260, easing = FastOutLinearInEasing)) { -it / 4 } + fadeOut(tween(220))
+    ) {
+        // Block touches from reaching the gallery underneath.
+        Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
+            PrivateSpaceScreen(
+                onRestoreToLumora = { privateAlbum, restoredUris ->
+                    scope.launch {
+                        refresh()
+                        val restoredKeys = photos.filter { it.uri in restoredUris }.map { it.key }
+                        if (restoredKeys.size == restoredUris.size) {
+                            updateLibrary { current ->
+                                val sourceId = privateAlbum.sourceLumoraAlbumId
+                                val existing = current.albums.firstOrNull { it.id == sourceId || it.name.equals(privateAlbum.name, ignoreCase = true) }
+                                if (existing != null) current.addTo(existing.id, restoredKeys)
+                                else current.createAlbum(privateAlbum.name, restoredKeys).first
+                            }
+                            toast("${restoredKeys.size} items restored to Lumora in ${privateAlbum.name}.")
+                        } else {
+                            toast("Files were restored, but Lumora couldn't match every item. The files remain in Pictures/Lumora or Movies/Lumora.")
+                        }
+                    }
+                },
+                onClose = { privateInstantClose = false; privateOpen = false }
+            )
+        }
+    }
+
+    viewer?.let { (list, key) -> PhotoViewer(list, key, dragToCloseDirection = photoDismissDirection, locator = thumbnailLocator, animate = motion.photos, onClose = { viewer = null }) }
 
     encryptAlbumCandidate?.let { album ->
         AlertDialog(
@@ -976,7 +1042,8 @@ private fun PhotoGrid(
     grouped: Boolean,
     emptyText: String,
     onOpen: (GalleryPhoto) -> Unit,
-    onLongPress: (GalleryPhoto) -> Unit
+    onLongPress: (GalleryPhoto) -> Unit,
+    locator: ThumbnailLocator? = null
 ) {
     if (photos.isEmpty()) { EmptyState(loading, emptyText); return }
     val monthFormat = remember { SimpleDateFormat("MMMM yyyy", Locale.getDefault()) }
@@ -984,7 +1051,34 @@ private fun PhotoGrid(
         if (!grouped) listOf("" to photos)
         else photos.groupBy { monthFormat.format(Date(it.dateSeconds * 1000)) }.toList()
     }
-    LazyVerticalGrid(GridCells.Adaptive(112.dp), modifier = Modifier.fillMaxSize(),
+    val gridState = rememberLazyGridState()
+    val gridInWindow = remember { floatArrayOf(0f, 0f) }
+    val view = LocalView.current
+    // Grid position of each photo, so the viewer can scroll back to the one it closes on.
+    val indexByKey = remember(sections) {
+        val map = HashMap<String, Int>(photos.size * 2)
+        var index = 0
+        sections.forEach { (title, items) -> if (title.isNotEmpty()) index++; items.forEach { map[it.key] = index++ } }
+        map
+    }
+    if (locator != null) DisposableEffect(locator, gridState, indexByKey) {
+        val owner = Any()
+        locator.attach(owner,
+            find = { key ->
+                gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.let { item ->
+                    val origin = view.windowOriginOnScreen() + Offset(gridInWindow[0], gridInWindow[1])
+                    Rect(origin + Offset(item.offset.x.toFloat(), item.offset.y.toFloat()),
+                        Size(item.size.width.toFloat(), item.size.height.toFloat()))
+                }
+            },
+            reveal = { key ->
+                val visible = gridState.layoutInfo.visibleItemsInfo.any { it.key == key }
+                if (!visible) indexByKey[key]?.let { gridState.scrollToItem(it) }
+            })
+        onDispose { locator.detach(owner) }
+    }
+    LazyVerticalGrid(GridCells.Adaptive(112.dp), state = gridState,
+        modifier = Modifier.fillMaxSize().onGloballyPositioned { val p = it.positionInWindow(); gridInWindow[0] = p.x; gridInWindow[1] = p.y },
         contentPadding = PaddingValues(start = 3.dp, end = 3.dp, bottom = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         sections.forEach { (title, items) ->
@@ -999,8 +1093,11 @@ private fun PhotoGrid(
                 Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp))
                     .combinedClickable(onClick = { onOpen(photo) }, onLongClick = { onLongPress(photo) }, role = Role.Image)
                     .semantics { contentDescription = photo.name; this.selected = isSelected }) {
-                    AsyncImage(photo.uri, null, Modifier.fillMaxSize().padding(if (isSelected) 8.dp else 0.dp)
-                        .clip(RoundedCornerShape(if (isSelected) 10.dp else 6.dp)), contentScale = ContentScale.Crop)
+                    // Selection eases the tile in rather than snapping.
+                    val inset by animateDpAsState(if (isSelected) 8.dp else 0.dp, spring(stiffness = Spring.StiffnessMediumLow), label = "tileInset")
+                    AsyncImage(photo.uri, null, Modifier.fillMaxSize().padding(inset)
+                        .clip(RoundedCornerShape(6.dp + inset / 2)), contentScale = ContentScale.Crop,
+                        onSuccess = { state -> locator?.rememberThumbnail(photo.key, state.result.memoryCacheKey) })
                     if (photo.isVideo) {
                         Box(Modifier.align(Alignment.BottomEnd).padding(6.dp).size(25.dp).clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.62f)), contentAlignment = Alignment.Center) {
@@ -1044,12 +1141,35 @@ private fun AlbumsScreen(
     onEncrypt: (AlbumSummary) -> Unit,
     onLumoraOnly: (AlbumSummary) -> Unit,
     onShowEverywhere: (AlbumSummary) -> Unit,
+    pullMotion: Boolean,
     onSecretGesture: () -> Unit
 ) {
     val listState = rememberLazyGridState()
-    var pull by remember { mutableFloatStateOf(0f) }
-    Box(Modifier.fillMaxSize().secretPullGesture(listState, onProgress = { pull = it }, onTrigger = onSecretGesture)) {
-        LazyVerticalGrid(columns = GridCells.Fixed(2), modifier = Modifier.fillMaxSize(),
+    // Pull progress: 1 means the pull is long enough to open Private Space on release.
+    val pull = remember { Animatable(0f) }
+    var armed by remember { mutableStateOf(false) }
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val maxStretch = with(density) { 120.dp.toPx() }
+    // The albums follow the finger with growing resistance, so a long pull feels deliberate.
+    fun stretch(progress: Float) = if (pullMotion) maxStretch * (1f - exp(-1.1f * progress)) else 0f
+    Box(Modifier.fillMaxSize().secretPullGesture(listState,
+        onProgress = { progress ->
+            scope.launch { pull.snapTo(progress) }
+            val nowArmed = progress >= 1f
+            if (nowArmed != armed) { armed = nowArmed; if (pullMotion) view.thresholdHaptic(nowArmed) }
+        },
+        onEnd = { triggered ->
+            armed = false
+            if (triggered) {
+                if (pullMotion) view.confirmHaptic()
+                onSecretGesture()
+                scope.launch { pull.animateTo(0f, tween(320, easing = FastOutSlowInEasing)) }
+            } else scope.launch { pull.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f)) }
+        })) {
+        LazyVerticalGrid(columns = GridCells.Fixed(2), state = listState,
+            modifier = Modifier.fillMaxSize().graphicsLayer { translationY = stretch(pull.value) },
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             item(span = { GridItemSpan(maxLineSpan) }) {
@@ -1119,16 +1239,60 @@ private fun AlbumsScreen(
                 AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onEncrypt, onLumoraOnly, onShowEverywhere)
             }
         }
-        if (pull > 0f) {
-            Surface(Modifier.align(Alignment.TopCenter).padding(top = 8.dp), color = LumoraColors.SurfaceHigh, shape = RoundedCornerShape(24.dp)) {
-                Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(progress = { pull.coerceAtMost(1f) }, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Icon(Icons.Rounded.Lock, null, tint = if (pull >= 1f) LumoraColors.Accent else LumoraColors.TextMuted, modifier = Modifier.size(18.dp))
-                }
+        val showing by remember { derivedStateOf { pull.value > 0.01f } }
+        if (showing) {
+            Box(Modifier.align(Alignment.TopCenter).graphicsLayer {
+                val p = pull.value
+                translationY = stretch(p) / 2f - 28.dp.toPx()
+                alpha = (p * 4f).coerceIn(0f, 1f)
+                val s = 0.6f + 0.4f * p.coerceAtMost(1f)
+                scaleX = s; scaleY = s
+            }.size(48.dp).clip(CircleShape).background(if (armed) LumoraColors.Accent else LumoraColors.SurfaceHigh),
+                contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(progress = { pull.value.coerceAtMost(1f) }, modifier = Modifier.fillMaxSize(),
+                    strokeWidth = 2.5.dp, color = if (armed) LumoraColors.OnAccent else LumoraColors.Accent,
+                    trackColor = Color.Transparent)
+                // The lock pops open once the pull is long enough.
+                val iconScale by animateFloatAsState(if (armed) 1.15f else 1f, spring(dampingRatio = 0.45f, stiffness = 600f), label = "lockPop")
+                Icon(if (armed) Icons.Rounded.LockOpen else Icons.Rounded.Lock, null,
+                    tint = if (armed) LumoraColors.OnAccent else LumoraColors.TextMuted,
+                    modifier = Modifier.size(20.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale })
             }
         }
     }
+}
+
+private fun screenDepth(screen: String) = when {
+    screen == "settings" -> 2
+    screen.startsWith("album:") || screen == "all" || screen == "videos" -> 1
+    else -> 0
+}
+
+/** Going deeper slides in from the right, going back slides in from the left, switching tabs cross-fades. */
+private fun screenTransition(from: String, to: String): ContentTransform {
+    val slide = tween<IntOffset>(300, easing = FastOutSlowInEasing)
+    val forward = screenDepth(to) > screenDepth(from)
+    val back = screenDepth(to) < screenDepth(from)
+    return when {
+        forward -> (slideInHorizontally(slide) { it / 4 } + fadeIn(tween(220, delayMillis = 40))) togetherWith
+            (slideOutHorizontally(slide) { -it / 12 } + fadeOut(tween(140)))
+        back -> (slideInHorizontally(slide) { -it / 12 } + fadeIn(tween(220, delayMillis = 40))) togetherWith
+            (slideOutHorizontally(slide) { it / 4 } + fadeOut(tween(140)))
+        else -> (fadeIn(tween(220, delayMillis = 60)) + scaleIn(tween(260, delayMillis = 60), initialScale = 0.98f)) togetherWith
+            fadeOut(tween(110))
+    }
+}
+
+private fun View.thresholdHaptic(reached: Boolean) {
+    performHapticFeedback(when {
+        Build.VERSION.SDK_INT >= 34 -> if (reached) HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE else HapticFeedbackConstants.GESTURE_THRESHOLD_DEACTIVATE
+        reached -> HapticFeedbackConstants.LONG_PRESS
+        else -> HapticFeedbackConstants.CLOCK_TICK
+    })
+}
+
+private fun View.confirmHaptic() {
+    performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY)
 }
 
 /**
@@ -1136,29 +1300,33 @@ private fun AlbumsScreen(
  * the finger starts in the top band of the screen, and it travels a long way, mostly straight
  * down. An ordinary scroll can't meet those conditions, so it won't open by accident.
  */
-private fun Modifier.secretPullGesture(listState: LazyGridState, onProgress: (Float) -> Unit, onTrigger: () -> Unit): Modifier =
+private fun Modifier.secretPullGesture(listState: LazyGridState, onProgress: (Float) -> Unit, onEnd: (triggered: Boolean) -> Unit): Modifier =
     pointerInput(listState) {
         val startBand = 96.dp.toPx()
-        val required = 260.dp.toPx()
+        val required = 240.dp.toPx()
+        val slop = viewConfiguration.touchSlop
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
             if (!atTop || down.position.y > startBand) return@awaitEachGesture
             var progress = 0f
             var straight = true
+            var pulling = false
             while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Final)
+                val event = awaitPointerEvent(PointerEventPass.Initial)
                 if (event.changes.size > 1) { straight = false }
                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                 val dy = change.position.y - down.position.y
                 val dx = abs(change.position.x - down.position.x)
                 if (dy < -24.dp.toPx() || dx > maxOf(48.dp.toPx(), dy * 0.5f)) straight = false
-                progress = if (straight) (dy / required).coerceAtLeast(0f) else 0f
-                onProgress(progress)
+                if (straight && !pulling && dy > slop) pulling = true
+                // Once it is clearly a pull, keep the grid from scrolling or stretching underneath.
+                if (pulling && straight) change.consume()
+                val next = if (straight && pulling) ((dy - slop) / required).coerceAtLeast(0f) else 0f
+                if (next != progress) { progress = next; onProgress(progress) }
                 if (!change.pressed) break
             }
-            onProgress(0f)
-            if (straight && progress >= 1f) onTrigger()
+            onEnd(straight && pulling && progress >= 1f)
         }
     }
 
@@ -1260,6 +1428,8 @@ private fun SettingsScreen(
     onPhotoDismissDirectionChange: (String) -> Unit,
     secureScreenshots: Boolean,
     onSecureScreenshotsChange: (Boolean) -> Unit,
+    motion: MotionSettings,
+    onMotionChange: (MotionSettings) -> Unit,
     lumoraOnly: List<Library.LumoraOnlyFolder>,
     onModeChange: (String) -> Unit,
     onAlbumChange: (String) -> Unit,
@@ -1313,6 +1483,19 @@ private fun SettingsScreen(
         item { SettingsChoice("Swipe up", "Drag the photo upward to close", photoDismissDirection == "up") { onPhotoDismissDirectionChange("up") } }
         item { SettingsChoice("Swipe either way", "Drag up or down to close", photoDismissDirection == "both") { onPhotoDismissDirectionChange("both") } }
         item { SettingsChoice("Disabled", "Vertical dragging won't close the photo", photoDismissDirection == "off") { onPhotoDismissDirectionChange("off") } }
+        item { SectionLabel("Motion", Modifier.padding(top = 12.dp)) }
+        item {
+            SettingsSwitch("Photo open and close animation", "Photos grow out of their thumbnail and shrink back into it.",
+                motion.photos) { onMotionChange(motion.copy(photos = it)) }
+        }
+        item {
+            SettingsSwitch("Screen transitions", "Screens slide and fade as you move around Lumora.",
+                motion.screens) { onMotionChange(motion.copy(screens = it)) }
+        }
+        item {
+            SettingsSwitch("Pull-down motion and vibration", "The albums follow your finger and the phone vibrates when the pull is long enough.",
+                motion.pull) { onMotionChange(motion.copy(pull = it)) }
+        }
         item { SectionLabel("Privacy", Modifier.padding(top = 12.dp)) }
         item {
             Row(
@@ -1365,6 +1548,21 @@ private fun SettingsScreen(
                 TextButton(onClick = onRepair) { Text("Repair") }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsSwitch(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
+            .clickable { onChange(!checked) }.padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = LumoraColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = LumoraColors.TextSecondary, fontSize = 12.sp)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 
