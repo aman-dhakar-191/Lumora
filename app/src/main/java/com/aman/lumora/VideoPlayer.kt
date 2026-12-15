@@ -1,6 +1,8 @@
 package com.aman.lumora
 
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.SurfaceTexture
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -21,6 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BrightnessMedium
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.VolumeOff
@@ -32,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -76,7 +82,7 @@ fun LumoraVideoPlayer(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    val window = remember(view) { (view.parent as? DialogWindowProvider)?.window ?: (context as? android.app.Activity)?.window }
+    val window = remember(view) { (view.parent as? DialogWindowProvider)?.window ?: context.findActivity()?.window }
 
     var player by remember(sourceKey) { mutableStateOf<MediaPlayer?>(null) }
     var prepared by remember(sourceKey) { mutableStateOf(false) }
@@ -87,6 +93,21 @@ fun LumoraVideoPlayer(
     var error by remember(sourceKey) { mutableStateOf<String?>(null) }
     var surface by remember(sourceKey) { mutableStateOf<Surface?>(null) }
     var speed by remember(sourceKey) { mutableFloatStateOf(1f) }
+
+    // Full screen and rotation. The viewer hides the bars; the player turns the screen.
+    val fullscreenState = LocalViewerFullscreen.current
+    val fullscreen = fullscreenState?.value == true
+    val activity = remember(context) { context.findActivity() }
+    val landscapeNow = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    fun lockOrientation(landscape: Boolean?) {
+        activity?.requestedOrientation = when (landscape) {
+            true -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            false -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            // Lumora follows the phone everywhere else, so letting go means unspecified.
+            null -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+    DisposableEffect(Unit) { onDispose { lockOrientation(null) } }
 
     var controlsVisible by remember(sourceKey) { mutableStateOf(true) }
     var controlsTick by remember { mutableIntStateOf(0) }
@@ -152,6 +173,16 @@ fun LumoraVideoPlayer(
     LaunchedEffect(active, prepared) { if (active && prepared) start() else if (!active) pause() }
     LaunchedEffect(playing) { while (playing) { player?.let { position = it.currentPosition }; delay(200) } }
     LaunchedEffect(controlsTick, playing) { if (playing) { delay(3000); controlsVisible = false } }
+
+    fun toggleFullscreen() {
+        val state = fullscreenState ?: return
+        state.value = !state.value
+        // A wide video turns the phone sideways; a tall one stays upright. Leaving puts it back.
+        lockOrientation(if (state.value) aspect > 1f else null)
+    }
+    // Back or swiping to another item leaves full screen; give the screen back its rotation too.
+    var wasFullscreen by remember { mutableStateOf(false) }
+    LaunchedEffect(fullscreen) { if (wasFullscreen && !fullscreen) lockOrientation(null); wasFullscreen = fullscreen }
 
     fun doubleTapSeek(forward: Boolean) {
         val step = if (forward) DOUBLE_TAP_SEEK_MS else -DOUBLE_TAP_SEEK_MS
@@ -296,6 +327,13 @@ fun LumoraVideoPlayer(
                     TextButton(onClick = { setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.size]); pokeControls() }) {
                         Text("${if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()}x", color = Color.White, fontWeight = FontWeight.Medium)
                     }
+                    IconButton(onClick = { lockOrientation(!landscapeNow); pokeControls() }) {
+                        Icon(Icons.Rounded.ScreenRotation, if (landscapeNow) "Turn to portrait" else "Turn to landscape", tint = Color.White)
+                    }
+                    if (fullscreenState != null) IconButton(onClick = { toggleFullscreen(); pokeControls() }) {
+                        Icon(if (fullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                            if (fullscreen) "Leave full screen" else "Full screen", tint = Color.White)
+                    }
                 }
             }
         }
@@ -309,6 +347,12 @@ private fun GestureBadge(icon: ImageVector?, text: String, modifier: Modifier = 
         if (icon != null) { Icon(icon, null, tint = Color.White, modifier = Modifier.size(22.dp)); Spacer(Modifier.width(8.dp)) }
         Text(text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
     }
+}
+
+private fun Context.findActivity(): android.app.Activity? {
+    var c: Context? = this
+    while (c is android.content.ContextWrapper) { if (c is android.app.Activity) return c; c = c.baseContext }
+    return null
 }
 
 fun formatVideoTime(ms: Int): String {
