@@ -275,6 +275,16 @@ fun <T> MediaViewer(
             (dialogView.parent as? DialogWindowProvider)?.window?.apply {
                 setWindowAnimations(0)
                 clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                // Cover the whole screen, status and navigation bars included. Without this the
+                // window sat below the status bar but kept its full height, so its bottom edge,
+                // with the video controls, ran off the screen.
+                addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
+                setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+                if (android.os.Build.VERSION.SDK_INT >= 28) attributes = attributes.apply {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+                statusBarColor = android.graphics.Color.TRANSPARENT
+                navigationBarColor = android.graphics.Color.TRANSPARENT
             }
             onDispose { }
         }
@@ -466,7 +476,7 @@ fun <T> MediaViewer(
                 }
             }
 
-            Text(
+            if (!isVideo(items[pagerState.currentPage])) Text(
                 "Swipe to browse  ·  Pinch to zoom",
                 color = Color.White.copy(alpha = 0.72f),
                 fontSize = 12.sp,

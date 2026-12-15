@@ -1158,10 +1158,7 @@ private fun PhotoGrid(
                         .clip(RoundedCornerShape(6.dp + inset / 2)), contentScale = ContentScale.Crop,
                         onSuccess = { state -> locator?.rememberThumbnail(photo.key, state.result.memoryCacheKey) })
                     if (photo.isVideo) {
-                        Box(Modifier.align(Alignment.BottomEnd).padding(6.dp).size(25.dp).clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.62f)), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.PlayArrow, "Video", tint = Color.White, modifier = Modifier.size(17.dp))
-                        }
+                        VideoDurationBadge(rememberVideoDuration(photo), Modifier.align(Alignment.BottomEnd).padding(6.dp))
                     }
                     if (selected.isNotEmpty()) {
                         Box(Modifier.align(Alignment.TopStart).padding(6.dp).size(22.dp).clip(CircleShape)

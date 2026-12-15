@@ -90,6 +90,8 @@ private object PrivateThumbnails {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
     val gate = Semaphore(3)
+    /** Video lengths, read while making the thumbnail. In memory only, like the thumbnails. */
+    val durations = java.util.concurrent.ConcurrentHashMap<String, Long>()
 }
 
 @Composable
@@ -797,9 +799,12 @@ private fun HiddenStoredAlbumView(store: HiddenSpaceStore, album: HiddenSpaceSto
                 contentPadding = PaddingValues(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 items(photos, key = { it.key }) { photo ->
-                    AsyncImage(photo.uri, photo.name, Modifier.fillMaxWidth().aspectRatio(1f)
-                        .clip(RoundedCornerShape(5.dp)).clickable { viewing = photo }, contentScale = ContentScale.Crop,
-                        onSuccess = { state -> locator.rememberThumbnail(photo.key, state.result.memoryCacheKey) })
+                    Box {
+                        AsyncImage(photo.uri, photo.name, Modifier.fillMaxWidth().aspectRatio(1f)
+                            .clip(RoundedCornerShape(5.dp)).clickable { viewing = photo }, contentScale = ContentScale.Crop,
+                            onSuccess = { state -> locator.rememberThumbnail(photo.key, state.result.memoryCacheKey) })
+                        if (photo.isVideo) VideoDurationBadge(rememberVideoDuration(photo), Modifier.align(Alignment.BottomEnd).padding(5.dp))
+                    }
                 }
             }
         }
@@ -946,7 +951,8 @@ private fun EncryptedThumbnail(store: PrivateSpaceStore, item: PrivateSpaceStore
             else -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         }
         if (item.isVideo) {
-            Icon(Icons.Rounded.PlayCircle, "Video", tint = Color.White, modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).size(22.dp))
+            VideoDurationBadge(if (bitmap != null) PrivateThumbnails.durations[item.id] ?: 0L else 0L,
+                Modifier.align(Alignment.BottomEnd).padding(5.dp))
         }
     }
 }
@@ -958,6 +964,8 @@ private suspend fun decodePrivate(context: android.content.Context, store: Priva
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(source)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                ?.takeIf { it > 0 }?.let { PrivateThumbnails.durations[item.id] = it }
             val frame = if (Build.VERSION.SDK_INT >= 27)
                 retriever.getScaledFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, size, size)
             else retriever.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)

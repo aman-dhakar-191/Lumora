@@ -49,6 +49,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -358,4 +359,49 @@ private fun Context.findActivity(): android.app.Activity? {
 fun formatVideoTime(ms: Int): String {
     val total = (ms / 1000).coerceAtLeast(0)
     return if (total >= 3600) "%d:%02d:%02d".format(total / 3600, total / 60 % 60, total % 60) else "%d:%02d".format(total / 60, total % 60)
+}
+
+/** Video lengths read from the files themselves, for videos the media library gave none. */
+private object VideoDurations {
+    val cache = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    val gate = kotlinx.coroutines.sync.Semaphore(2)
+}
+
+/** The video's length in milliseconds: from the media library, or read from the file once. 0 until known. */
+@Composable
+fun rememberVideoDuration(photo: GalleryPhoto): Long {
+    if (!photo.isVideo) return 0L
+    if (photo.durationMs > 0) return photo.durationMs
+    val context = LocalContext.current
+    var duration by remember(photo.key) { mutableLongStateOf(VideoDurations.cache[photo.key] ?: 0L) }
+    if (duration == 0L) LaunchedEffect(photo.key) {
+        val read = VideoDurations.gate.withPermit {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, photo.uri)
+                        retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    } finally { retriever.release() }
+                }.getOrDefault(0L)
+            }
+        }
+        if (read > 0) { VideoDurations.cache[photo.key] = read; duration = read }
+    }
+    return duration
+}
+
+/** The little "▶ 0:42" pill on a video thumbnail. Shows just the play mark until the length is known. */
+@Composable
+fun VideoDurationBadge(durationMs: Long, modifier: Modifier = Modifier) {
+    Row(modifier.background(Color.Black.copy(alpha = 0.62f), RoundedCornerShape(50))
+        .padding(start = 4.dp, end = if (durationMs > 0) 7.dp else 4.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.PlayArrow, "Video", tint = Color.White, modifier = Modifier.size(16.dp))
+        if (durationMs > 0) {
+            Spacer(Modifier.width(2.dp))
+            Text(formatVideoTime(durationMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()), color = Color.White,
+                fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        }
+    }
 }

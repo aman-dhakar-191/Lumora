@@ -25,7 +25,9 @@ data class GalleryPhoto(
     val albumName: String,
     val folderPath: String,
     val isVideo: Boolean = false,
-    val mimeType: String = "image/*"
+    val mimeType: String = "image/*",
+    /** Video length in milliseconds, when the media library knows it; 0 when unknown. */
+    val durationMs: Long = 0L
 )
 
 /** An album as the Albums tab shows it: a device folder, a Lumora-only folder or a Lumora album. */
@@ -186,7 +188,7 @@ fun loadPhotos(
     val videoProjection = arrayOf(
         MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DATE_ADDED,
         MediaStore.Video.Media.BUCKET_ID, MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
-        MediaStore.Video.Media.MIME_TYPE, pathColumn
+        MediaStore.Video.Media.MIME_TYPE, pathColumn, MediaStore.Video.VideoColumns.DURATION
     )
     try {
         context.contentResolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, videoProjection, null, null,
@@ -197,6 +199,7 @@ fun loadPhotos(
             val bucketId = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_ID)
             val bucketName = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
             val mime = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.MIME_TYPE)
+            val length = cursor.getColumnIndexOrThrow(MediaStore.Video.VideoColumns.DURATION)
             val path = cursor.getColumnIndexOrThrow(pathColumn)
             while (cursor.moveToNext()) {
                 val rawPath = cursor.getString(path).orEmpty()
@@ -212,7 +215,8 @@ fun loadPhotos(
                     albumName = cursor.getString(bucketName)?.ifBlank { null } ?: "Other",
                     folderPath = folder,
                     isVideo = true,
-                    mimeType = cursor.getString(mime) ?: "video/*"
+                    mimeType = cursor.getString(mime) ?: "video/*",
+                    durationMs = cursor.getLong(length)
                 )
             }
         }
