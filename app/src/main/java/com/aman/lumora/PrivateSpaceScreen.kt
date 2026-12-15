@@ -1028,86 +1028,13 @@ private fun rememberViewerPrefs(): ViewerPrefs {
 
 @Composable
 private fun EncryptedVideoPlayer(store: PrivateSpaceStore, item: PrivateSpaceStore.Item, active: Boolean) {
-    var player by remember(item.id) { mutableStateOf<MediaPlayer?>(null) }
-    var prepared by remember(item.id) { mutableStateOf(false) }
-    var playing by remember(item.id) { mutableStateOf(false) }
-    var duration by remember(item.id) { mutableIntStateOf(0) }
-    var position by remember(item.id) { mutableIntStateOf(0) }
-    var aspect by remember(item.id) { mutableFloatStateOf(16f / 9f) }
-    var error by remember(item.id) { mutableStateOf<String?>(null) }
-    var surface by remember(item.id) { mutableStateOf<Surface?>(null) }
-
-    DisposableEffect(item.id) {
-        val mediaPlayer = MediaPlayer()
-        var source: android.media.MediaDataSource? = null
-        try {
-            source = store.openVideo(item)
-            mediaPlayer.setDataSource(source)
-            mediaPlayer.setOnPreparedListener { duration = it.duration; prepared = true }
-            mediaPlayer.setOnVideoSizeChangedListener { _, w, h -> if (w > 0 && h > 0) aspect = w.toFloat() / h }
-            mediaPlayer.setOnCompletionListener { playing = false; position = duration }
-            mediaPlayer.setOnErrorListener { _, _, _ -> error = "This video can't be played on this phone"; playing = false; true }
-            mediaPlayer.prepareAsync()
-            player = mediaPlayer
-        } catch (e: Exception) {
-            error = e.message ?: "Couldn't open this video"
-        }
-        onDispose {
-            player = null
-            mediaPlayer.release()
-            source?.close()
-            surface?.release()
-        }
-    }
-    LaunchedEffect(player, surface) { player?.setSurface(surface) }
-    LaunchedEffect(active) { if (!active) { player?.takeIf { prepared && it.isPlaying }?.pause(); playing = false } }
-    LaunchedEffect(playing) {
-        while (playing) { position = player?.currentPosition ?: position; delay(250) }
-    }
-
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        AndroidView(factory = { ctx ->
-            TextureView(ctx).apply {
-                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, w: Int, h: Int) { surface = Surface(texture) }
-                    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, w: Int, h: Int) {}
-                    override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean { player?.setSurface(null); surface = null; return true }
-                    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
-                }
-            }
-        }, modifier = Modifier.fillMaxWidth().aspectRatio(aspect))
-
-        error?.let { Text(it, color = LumoraColors.TextSecondary, modifier = Modifier.padding(24.dp), textAlign = TextAlign.Center) }
-        if (error == null) {
-            if (!prepared) CircularProgressIndicator()
-            else if (!playing) {
-                Surface(shape = CircleShape, color = LumoraColors.Scrim, modifier = Modifier.size(72.dp).clickable {
-                    player?.let { if (position >= duration) it.seekTo(0); it.start(); playing = true }
-                }) {
-                    Box(contentAlignment = Alignment.Center) { Icon(Icons.Rounded.PlayArrow, "Play", tint = Color.White, modifier = Modifier.size(40.dp)) }
-                }
-            }
-        }
-        if (prepared && error == null) {
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(LumoraColors.Scrim).padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Slider(value = position.toFloat(), valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
-                    onValueChange = { position = it.toInt(); player?.seekTo(it.toInt()) })
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = {
-                        player?.let { if (playing) { it.pause(); playing = false } else { it.start(); playing = true } }
-                    }) { Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White) }
-                    Text("${formatTime(position)} / ${formatTime(duration)}", color = Color.White, fontSize = 12.sp)
-                }
-            }
-        }
-    }
+    val context = LocalContext.current
+    val gestures = remember { videoGesturesEnabled(context) }
+    // Private videos stream through Lumora's decrypting source, never through a file.
+    LumoraVideoPlayer(item.id, active, open = { player ->
+        store.openVideo(item).also { player.setDataSource(it) }
+    }, gestures = gestures)
 }
-
-private fun formatTime(ms: Int): String {
-    val total = ms / 1000
-    return "%d:%02d".format(total / 60, total % 60)
-}
-
 
 @Composable
 private fun ChoosePrivateAlbumDialog(

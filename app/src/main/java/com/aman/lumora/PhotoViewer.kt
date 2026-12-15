@@ -3,8 +3,6 @@ package com.aman.lumora
 import android.content.Intent
 import android.view.View
 import android.view.WindowManager
-import android.widget.MediaController
-import android.widget.VideoView
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animate
@@ -482,28 +480,9 @@ fun PhotoViewer(
             })
             ViewerMedia(painter)
         },
-        video = { photo, _ ->
-                var videoView by remember(photo.key) { mutableStateOf<VideoView?>(null) }
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { viewContext ->
-                        VideoView(viewContext).apply {
-                            videoView = this
-                            setVideoURI(photo.uri)
-                            setMediaController(MediaController(viewContext).also { it.setAnchorView(this) })
-                            setOnPreparedListener { start() }
-                        }
-                    },
-                    update = { view ->
-                        if (view.tag != photo.uri.toString()) {
-                            view.tag = photo.uri.toString()
-                            view.setVideoURI(photo.uri)
-                        }
-                    }
-                )
-                DisposableEffect(photo.key) {
-                    onDispose { videoView?.stopPlayback() }
-                }
+        video = { photo, active ->
+            val gestures = remember { videoGesturesEnabled(context) }
+            LumoraVideoPlayer(photo.key, active, open = { player -> player.setDataSource(context, photo.uri); null }, gestures = gestures)
         },
         dragToCloseDirection = dragToCloseDirection, locator = locator, animate = animate,
         onShare = { photo ->

@@ -1,0 +1,317 @@
+package com.aman.lumora
+
+import android.content.Context
+import android.graphics.SurfaceTexture
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.view.Surface
+import android.view.TextureView
+import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BrightnessMedium
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.DialogWindowProvider
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private const val DOUBLE_TAP_SEEK_MS = 10_000
+private val SPEEDS = listOf(0.5f, 1f, 1.25f, 1.5f, 2f)
+
+/** Whether the video gestures from Lumora's Settings are on. On by default. */
+fun videoGesturesEnabled(context: Context): Boolean =
+    context.getSharedPreferences("lumora_settings", Context.MODE_PRIVATE).getBoolean("video_gestures", true)
+
+/**
+ * The one video player for Lumora, used by the gallery and Private Space alike.
+ * [open] gives the player its data source and returns anything to close when the player goes.
+ *
+ * Gestures, when [gestures] is on:
+ * - tap: show or hide the controls
+ * - double tap left or right side: back or forward 10 seconds (taps in a row add up)
+ * - double tap middle: play or pause
+ * - slide left or right on the picture: seek
+ * - slide up or down on the left half: brightness; on the right half: volume
+ * - press and hold: play at 2x until you let go
+ */
+@Composable
+fun LumoraVideoPlayer(
+    sourceKey: String,
+    active: Boolean,
+    open: (MediaPlayer) -> AutoCloseable?,
+    gestures: Boolean = true
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val window = remember(view) { (view.parent as? DialogWindowProvider)?.window ?: (context as? android.app.Activity)?.window }
+
+    var player by remember(sourceKey) { mutableStateOf<MediaPlayer?>(null) }
+    var prepared by remember(sourceKey) { mutableStateOf(false) }
+    var playing by remember(sourceKey) { mutableStateOf(false) }
+    var duration by remember(sourceKey) { mutableIntStateOf(0) }
+    var position by remember(sourceKey) { mutableIntStateOf(0) }
+    var aspect by remember(sourceKey) { mutableFloatStateOf(16f / 9f) }
+    var error by remember(sourceKey) { mutableStateOf<String?>(null) }
+    var surface by remember(sourceKey) { mutableStateOf<Surface?>(null) }
+    var speed by remember(sourceKey) { mutableFloatStateOf(1f) }
+
+    var controlsVisible by remember(sourceKey) { mutableStateOf(true) }
+    var controlsTick by remember { mutableIntStateOf(0) }
+    fun pokeControls() { controlsVisible = true; controlsTick++ }
+
+    // What the gestures show on screen while they run.
+    var seekBurst by remember { mutableIntStateOf(0) }           // ms added by double taps in a row
+    var burstJob by remember { mutableStateOf<Job?>(null) }
+    var scrubFrom by remember { mutableStateOf<Int?>(null) }      // where a seek slide started
+    var level by remember { mutableStateOf<Pair<ImageVector, Float>?>(null) }
+    var holdingFast by remember { mutableStateOf(false) }
+
+    DisposableEffect(sourceKey) {
+        val mediaPlayer = MediaPlayer()
+        var closeable: AutoCloseable? = null
+        try {
+            closeable = open(mediaPlayer)
+            mediaPlayer.setOnPreparedListener { duration = it.duration; prepared = true }
+            mediaPlayer.setOnVideoSizeChangedListener { _, w, h -> if (w > 0 && h > 0) aspect = w.toFloat() / h }
+            mediaPlayer.setOnCompletionListener { playing = false; position = duration; controlsVisible = true }
+            mediaPlayer.setOnErrorListener { _, _, _ -> error = "This video can't be played on this phone"; playing = false; true }
+            mediaPlayer.prepareAsync()
+            player = mediaPlayer
+        } catch (e: Exception) {
+            error = e.message ?: "Couldn't open this video"
+        }
+        onDispose {
+            player = null
+            mediaPlayer.release()
+            runCatching { closeable?.close() }
+            surface?.release()
+        }
+    }
+    // Hand back the screen brightness when the player goes.
+    DisposableEffect(window) {
+        onDispose {
+            window?.let { w -> w.attributes = w.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE } }
+        }
+    }
+    LaunchedEffect(player, surface) { player?.setSurface(surface) }
+
+    fun start() {
+        val p = player ?: return
+        if (!prepared) return
+        if (position >= duration - 200) { p.seekTo(0); position = 0 }
+        p.start()
+        if (speed != 1f) runCatching { p.playbackParams = p.playbackParams.setSpeed(speed) }
+        playing = true
+    }
+    fun pause() { player?.takeIf { prepared && it.isPlaying }?.pause(); playing = false }
+    fun seekTo(ms: Int, exact: Boolean = true) {
+        val p = player ?: return
+        val target = ms.coerceIn(0, duration.coerceAtLeast(0))
+        p.seekTo(target.toLong(), if (exact) MediaPlayer.SEEK_CLOSEST else MediaPlayer.SEEK_CLOSEST_SYNC)
+        position = target
+    }
+    fun setSpeed(value: Float) {
+        speed = value
+        player?.takeIf { prepared && playing }?.let { p -> runCatching { p.playbackParams = p.playbackParams.setSpeed(value) } }
+    }
+
+    // Play when the page is open and the video is ready; pause when you swipe away.
+    LaunchedEffect(active, prepared) { if (active && prepared) start() else if (!active) pause() }
+    LaunchedEffect(playing) { while (playing) { player?.let { position = it.currentPosition }; delay(200) } }
+    LaunchedEffect(controlsTick, playing) { if (playing) { delay(3000); controlsVisible = false } }
+
+    fun doubleTapSeek(forward: Boolean) {
+        val step = if (forward) DOUBLE_TAP_SEEK_MS else -DOUBLE_TAP_SEEK_MS
+        seekBurst = if (seekBurst == 0 || (seekBurst > 0) != forward) step else seekBurst + step
+        seekTo(position + step)
+        burstJob?.cancel()
+        burstJob = scope.launch { delay(800); seekBurst = 0 }
+    }
+
+    val gestureModifier = if (!gestures || error != null) Modifier.pointerInput(Unit) {
+        detectTapGestures(onTap = { if (controlsVisible) controlsVisible = false else pokeControls() })
+    } else Modifier
+        .pointerInput(sourceKey) {
+            detectTapGestures(
+                onTap = { if (controlsVisible) controlsVisible = false else pokeControls() },
+                onDoubleTap = { at ->
+                    val third = size.width / 3f
+                    when {
+                        at.x < third -> doubleTapSeek(false)
+                        at.x > third * 2 -> doubleTapSeek(true)
+                        else -> { if (playing) pause() else start(); pokeControls() }
+                    }
+                },
+                onLongPress = {
+                    val p = player
+                    if (p != null && prepared && playing) {
+                        holdingFast = true
+                        runCatching { p.playbackParams = p.playbackParams.setSpeed(2f) }
+                    }
+                },
+                onPress = {
+                    tryAwaitRelease()
+                    if (holdingFast) {
+                        holdingFast = false
+                        player?.takeIf { playing }?.let { p -> runCatching { p.playbackParams = p.playbackParams.setSpeed(speed) } }
+                    }
+                }
+            )
+        }
+        .pointerInput(sourceKey) {
+            // Up or down on the left half sets brightness; on the right half, volume.
+            var leftSide = true
+            var value = 0f
+            val fullSwipe = size.height * 0.6f
+            val maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            detectVerticalDragGestures(
+                onDragStart = { at ->
+                    leftSide = at.x < size.width / 2f
+                    value = if (leftSide) {
+                        window?.attributes?.screenBrightness?.takeIf { it >= 0f }
+                            ?: (android.provider.Settings.System.getInt(context.contentResolver,
+                                android.provider.Settings.System.SCREEN_BRIGHTNESS, 128) / 255f)
+                    } else audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume
+                },
+                onVerticalDrag = { change, dy ->
+                    change.consume()
+                    value = (value - dy / fullSwipe).coerceIn(0f, 1f)
+                    if (leftSide) {
+                        window?.let { w -> w.attributes = w.attributes.apply { screenBrightness = value.coerceAtLeast(0.01f) } }
+                        level = Icons.Rounded.BrightnessMedium to value
+                    } else {
+                        audio.setStreamVolume(AudioManager.STREAM_MUSIC, (value * maxVolume).roundToInt(), 0)
+                        level = (if (value <= 0f) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp) to value
+                    }
+                },
+                onDragEnd = { level = null },
+                onDragCancel = { level = null }
+            )
+        }
+
+    Box(Modifier.fillMaxSize().then(gestureModifier), contentAlignment = Alignment.Center) {
+        // Slide left or right on the picture to seek. Swipes on the black bars still move between items.
+        val seekModifier = if (!gestures || error != null) Modifier else Modifier.pointerInput(sourceKey) {
+            var from = 0
+            var moved = 0f
+            var wasPlaying = false
+            detectHorizontalDragGestures(
+                onDragStart = { from = position; moved = 0f; wasPlaying = playing; scrubFrom = from; pause(); controlsVisible = true },
+                onHorizontalDrag = { change, dx ->
+                    change.consume()
+                    moved += dx
+                    // A full-width slide covers up to 90 seconds, or the whole video if shorter.
+                    val span = minOf(duration, 90_000).coerceAtLeast(1)
+                    seekTo(from + (moved / size.width * span).toInt(), exact = false)
+                },
+                onDragEnd = { seekTo(position); scrubFrom = null; if (wasPlaying) start(); pokeControls() },
+                onDragCancel = { scrubFrom = null; if (wasPlaying) start() }
+            )
+        }
+        AndroidView(factory = { ctx ->
+            TextureView(ctx).apply {
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, w: Int, h: Int) { surface = Surface(texture) }
+                    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, w: Int, h: Int) {}
+                    override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean { player?.setSurface(null); surface = null; return true }
+                    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
+                }
+            }
+        }, modifier = Modifier.fillMaxWidth().aspectRatio(aspect))
+        // The seek slide sits over the picture, not the TextureView, so Compose sees the touches.
+        Box(Modifier.fillMaxWidth().aspectRatio(aspect).then(seekModifier))
+
+        error?.let { Text(it, color = LumoraColors.TextSecondary, modifier = Modifier.padding(24.dp), textAlign = TextAlign.Center) }
+        if (error == null && !prepared) CircularProgressIndicator(color = Color.White)
+
+        // Double tap: how far you've jumped, on the side you tapped.
+        if (seekBurst != 0) {
+            GestureBadge(
+                if (seekBurst > 0) Icons.Rounded.FastForward else Icons.Rounded.FastRewind,
+                "${if (seekBurst > 0) "+" else "−"}${abs(seekBurst) / 1000}s",
+                Modifier.align(if (seekBurst > 0) Alignment.CenterEnd else Alignment.CenterStart).padding(horizontal = 40.dp)
+            )
+        }
+        scrubFrom?.let { from ->
+            val delta = (position - from) / 1000
+            GestureBadge(null, "${formatVideoTime(position)} / ${formatVideoTime(duration)}\n${if (delta >= 0) "+" else "−"}${abs(delta)}s")
+        }
+        level?.let { (icon, value) -> GestureBadge(icon, "${(value * 100).roundToInt()}%") }
+        if (holdingFast) GestureBadge(Icons.Rounded.FastForward, "2x", Modifier.align(Alignment.TopCenter).padding(top = 96.dp))
+
+        AnimatedVisibility(controlsVisible && prepared && error == null && scrubFrom == null && level == null && seekBurst == 0,
+            enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.Center)) {
+            Surface(shape = CircleShape, color = LumoraColors.Scrim, modifier = Modifier.size(72.dp)) {
+                IconButton(onClick = { if (playing) pause() else start(); pokeControls() }) {
+                    Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "Pause" else "Play",
+                        tint = Color.White, modifier = Modifier.size(40.dp))
+                }
+            }
+        }
+        AnimatedVisibility(controlsVisible && prepared && error == null, enter = fadeIn(), exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)) {
+            Column(Modifier.fillMaxWidth().background(LumoraColors.Scrim).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Slider(value = position.toFloat(), valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
+                    onValueChange = { seekTo(it.toInt(), exact = false); pokeControls() },
+                    onValueChangeFinished = { seekTo(position) })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { if (playing) pause() else start(); pokeControls() }) {
+                        Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White)
+                    }
+                    Text("${formatVideoTime(position)} / ${formatVideoTime(duration)}", color = Color.White, fontSize = 12.sp)
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.size]); pokeControls() }) {
+                        Text("${if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()}x", color = Color.White, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GestureBadge(icon: ImageVector?, text: String, modifier: Modifier = Modifier) {
+    Row(modifier.background(LumoraColors.Scrim, RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (icon != null) { Icon(icon, null, tint = Color.White, modifier = Modifier.size(22.dp)); Spacer(Modifier.width(8.dp)) }
+        Text(text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+    }
+}
+
+fun formatVideoTime(ms: Int): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    return if (total >= 3600) "%d:%02d:%02d".format(total / 3600, total / 60 % 60, total % 60) else "%d:%02d".format(total / 60, total % 60)
+}

@@ -1555,6 +1555,16 @@ private fun SettingsScreen(
             SettingsSwitch("Pull-down motion and vibration", "The albums follow your finger and the phone vibrates when the pull is long enough.",
                 motion.pull) { onMotionChange(motion.copy(pull = it)) }
         }
+        item { SectionLabel("Video", Modifier.padding(top = 12.dp)) }
+        item {
+            val context = LocalContext.current
+            var videoGestures by remember { mutableStateOf(videoGesturesEnabled(context)) }
+            SettingsSwitch("Video gestures", "Double tap the sides to skip 10 seconds, slide to seek, slide up or down for brightness and volume, hold for 2x. Also in Private Space.",
+                videoGestures) {
+                videoGestures = it
+                context.getSharedPreferences("lumora_settings", android.content.Context.MODE_PRIVATE).edit().putBoolean("video_gestures", it).apply()
+            }
+        }
         item { SectionLabel("Privacy", Modifier.padding(top = 12.dp)) }
         item {
             Row(
