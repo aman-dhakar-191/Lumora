@@ -1,6 +1,8 @@
 package com.aman.lumora
 
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.SurfaceTexture
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -21,6 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BrightnessMedium
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.VolumeOff
@@ -32,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -43,6 +49,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -76,7 +83,7 @@ fun LumoraVideoPlayer(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    val window = remember(view) { (view.parent as? DialogWindowProvider)?.window ?: (context as? android.app.Activity)?.window }
+    val window = remember(view) { (view.parent as? DialogWindowProvider)?.window ?: context.findActivity()?.window }
 
     var player by remember(sourceKey) { mutableStateOf<MediaPlayer?>(null) }
     var prepared by remember(sourceKey) { mutableStateOf(false) }
@@ -87,6 +94,21 @@ fun LumoraVideoPlayer(
     var error by remember(sourceKey) { mutableStateOf<String?>(null) }
     var surface by remember(sourceKey) { mutableStateOf<Surface?>(null) }
     var speed by remember(sourceKey) { mutableFloatStateOf(1f) }
+
+    // Full screen and rotation. The viewer hides the bars; the player turns the screen.
+    val fullscreenState = LocalViewerFullscreen.current
+    val fullscreen = fullscreenState?.value == true
+    val activity = remember(context) { context.findActivity() }
+    val landscapeNow = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    fun lockOrientation(landscape: Boolean?) {
+        activity?.requestedOrientation = when (landscape) {
+            true -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            false -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            // Lumora follows the phone everywhere else, so letting go means unspecified.
+            null -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+    DisposableEffect(Unit) { onDispose { lockOrientation(null) } }
 
     var controlsVisible by remember(sourceKey) { mutableStateOf(true) }
     var controlsTick by remember { mutableIntStateOf(0) }
@@ -152,6 +174,16 @@ fun LumoraVideoPlayer(
     LaunchedEffect(active, prepared) { if (active && prepared) start() else if (!active) pause() }
     LaunchedEffect(playing) { while (playing) { player?.let { position = it.currentPosition }; delay(200) } }
     LaunchedEffect(controlsTick, playing) { if (playing) { delay(3000); controlsVisible = false } }
+
+    fun toggleFullscreen() {
+        val state = fullscreenState ?: return
+        state.value = !state.value
+        // A wide video turns the phone sideways; a tall one stays upright. Leaving puts it back.
+        lockOrientation(if (state.value) aspect > 1f else null)
+    }
+    // Back or swiping to another item leaves full screen; give the screen back its rotation too.
+    var wasFullscreen by remember { mutableStateOf(false) }
+    LaunchedEffect(fullscreen) { if (wasFullscreen && !fullscreen) lockOrientation(null); wasFullscreen = fullscreen }
 
     fun doubleTapSeek(forward: Boolean) {
         val step = if (forward) DOUBLE_TAP_SEEK_MS else -DOUBLE_TAP_SEEK_MS
@@ -296,6 +328,13 @@ fun LumoraVideoPlayer(
                     TextButton(onClick = { setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.size]); pokeControls() }) {
                         Text("${if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()}x", color = Color.White, fontWeight = FontWeight.Medium)
                     }
+                    IconButton(onClick = { lockOrientation(!landscapeNow); pokeControls() }) {
+                        Icon(Icons.Rounded.ScreenRotation, if (landscapeNow) "Turn to portrait" else "Turn to landscape", tint = Color.White)
+                    }
+                    if (fullscreenState != null) IconButton(onClick = { toggleFullscreen(); pokeControls() }) {
+                        Icon(if (fullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                            if (fullscreen) "Leave full screen" else "Full screen", tint = Color.White)
+                    }
                 }
             }
         }
@@ -311,7 +350,58 @@ private fun GestureBadge(icon: ImageVector?, text: String, modifier: Modifier = 
     }
 }
 
+private fun Context.findActivity(): android.app.Activity? {
+    var c: Context? = this
+    while (c is android.content.ContextWrapper) { if (c is android.app.Activity) return c; c = c.baseContext }
+    return null
+}
+
 fun formatVideoTime(ms: Int): String {
     val total = (ms / 1000).coerceAtLeast(0)
     return if (total >= 3600) "%d:%02d:%02d".format(total / 3600, total / 60 % 60, total % 60) else "%d:%02d".format(total / 60, total % 60)
+}
+
+/** Video lengths read from the files themselves, for videos the media library gave none. */
+private object VideoDurations {
+    val cache = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    val gate = kotlinx.coroutines.sync.Semaphore(2)
+}
+
+/** The video's length in milliseconds: from the media library, or read from the file once. 0 until known. */
+@Composable
+fun rememberVideoDuration(photo: GalleryPhoto): Long {
+    if (!photo.isVideo) return 0L
+    if (photo.durationMs > 0) return photo.durationMs
+    val context = LocalContext.current
+    var duration by remember(photo.key) { mutableLongStateOf(VideoDurations.cache[photo.key] ?: 0L) }
+    if (duration == 0L) LaunchedEffect(photo.key) {
+        val read = VideoDurations.gate.withPermit {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, photo.uri)
+                        retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    } finally { retriever.release() }
+                }.getOrDefault(0L)
+            }
+        }
+        if (read > 0) { VideoDurations.cache[photo.key] = read; duration = read }
+    }
+    return duration
+}
+
+/** The little "▶ 0:42" pill on a video thumbnail. Shows just the play mark until the length is known. */
+@Composable
+fun VideoDurationBadge(durationMs: Long, modifier: Modifier = Modifier) {
+    Row(modifier.background(Color.Black.copy(alpha = 0.62f), RoundedCornerShape(50))
+        .padding(start = 4.dp, end = if (durationMs > 0) 7.dp else 4.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.PlayArrow, "Video", tint = Color.White, modifier = Modifier.size(16.dp))
+        if (durationMs > 0) {
+            Spacer(Modifier.width(2.dp))
+            Text(formatVideoTime(durationMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()), color = Color.White,
+                fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        }
+    }
 }

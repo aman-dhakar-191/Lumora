@@ -1,5 +1,9 @@
 package com.aman.lumora
 
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowCompat
+import androidx.activity.compose.BackHandler
 import android.content.Intent
 import android.view.View
 import android.view.WindowManager
@@ -257,6 +261,7 @@ fun <T> MediaViewer(
         reveal.animateTo(1f, motion)
     }
 
+    val fullscreen = remember { mutableStateOf(false) }
     Dialog(
         onDismissRequest = ::close,
         properties = DialogProperties(
@@ -270,9 +275,32 @@ fun <T> MediaViewer(
             (dialogView.parent as? DialogWindowProvider)?.window?.apply {
                 setWindowAnimations(0)
                 clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                // Cover the whole screen, status and navigation bars included. Without this the
+                // window sat below the status bar but kept its full height, so its bottom edge,
+                // with the video controls, ran off the screen.
+                addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
+                setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+                if (android.os.Build.VERSION.SDK_INT >= 28) attributes = attributes.apply {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+                statusBarColor = android.graphics.Color.TRANSPARENT
+                navigationBarColor = android.graphics.Color.TRANSPARENT
             }
             onDispose { }
         }
+        // Full screen video hides the phone's status and navigation bars and the viewer's own bar.
+        val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+        DisposableEffect(fullscreen.value, dialogWindow) {
+            val controller = dialogWindow?.let { WindowCompat.getInsetsController(it, it.decorView) }
+            if (fullscreen.value) {
+                controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller?.hide(WindowInsetsCompat.Type.systemBars())
+            } else controller?.show(WindowInsetsCompat.Type.systemBars())
+            onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
+        }
+        BackHandler(enabled = fullscreen.value) { fullscreen.value = false }
+        LaunchedEffect(pagerState.currentPage) { fullscreen.value = false }
+        CompositionLocalProvider(LocalViewerFullscreen provides fullscreen) {
         Box(
             Modifier.fillMaxSize()
                 .onGloballyPositioned { coords ->
@@ -288,7 +316,7 @@ fun <T> MediaViewer(
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
-                userScrollEnabled = !closing && (zoomScales[keyOf(items[pagerState.currentPage])] ?: 1f) <= 1.001f,
+                userScrollEnabled = !closing && !fullscreen.value && (zoomScales[keyOf(items[pagerState.currentPage])] ?: 1f) <= 1.001f,
                 key = { page -> keyOf(items[page]) }
             ) { page ->
                 val photo = items[page]
@@ -422,7 +450,7 @@ fun <T> MediaViewer(
                 }
             }
 
-            Box(Modifier.fillMaxSize().graphicsLayer {
+            if (!fullscreen.value) Box(Modifier.fillMaxSize().graphicsLayer {
                 val dragFraction = (abs(dragY.value) / (size.height * 0.25f).coerceAtLeast(1f)).coerceIn(0f, 1f)
                 alpha = (reveal.value * (1f - dragFraction)).coerceIn(0f, 1f)
             }) {
@@ -448,7 +476,7 @@ fun <T> MediaViewer(
                 }
             }
 
-            Text(
+            if (!isVideo(items[pagerState.currentPage])) Text(
                 "Swipe to browse  ·  Pinch to zoom",
                 color = Color.White.copy(alpha = 0.72f),
                 fontSize = 12.sp,
@@ -456,8 +484,12 @@ fun <T> MediaViewer(
             )
             }
         }
+        }
     }
 }
+
+/** Whether the viewer is showing a video full screen. The video player switches it. */
+val LocalViewerFullscreen = staticCompositionLocalOf<MutableState<Boolean>?> { null }
 
 @Composable
 fun PhotoViewer(
