@@ -34,6 +34,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -282,9 +283,11 @@ fun LumoraVideoPlayer(
                     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
                 }
             }
-        }, modifier = Modifier.fillMaxWidth().aspectRatio(aspect))
+        }, modifier = Modifier.aspectRatio(aspect))
         // The seek slide sits over the picture, not the TextureView, so Compose sees the touches.
-        Box(Modifier.fillMaxWidth().aspectRatio(aspect).then(seekModifier))
+        // aspectRatio alone picks the largest size that fits the screen either way round. With
+        // fillMaxWidth first, a tall video in landscape was stretched to full width and cropped.
+        Box(Modifier.aspectRatio(aspect).then(seekModifier))
 
         error?.let { Text(it, color = LumoraColors.TextSecondary, modifier = Modifier.padding(24.dp), textAlign = TextAlign.Center) }
         if (error == null && !prepared) CircularProgressIndicator(color = Color.White)
@@ -315,16 +318,24 @@ fun LumoraVideoPlayer(
         }
         AnimatedVisibility(controlsVisible && prepared && error == null, enter = fadeIn(), exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)) {
-            Column(Modifier.fillMaxWidth().background(LumoraColors.Scrim).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Slider(value = position.toFloat(), valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
-                    onValueChange = { seekTo(it.toInt(), exact = false); pokeControls() },
-                    onValueChangeFinished = { seekTo(position) })
+            // A fade instead of a solid bar, so the picture shows through. In landscape everything
+            // sits on one short row, so the bar covers as little of the video as it can.
+            Column(Modifier.fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
+                .navigationBarsPadding().displayCutoutPadding()
+                .padding(horizontal = 12.dp, vertical = if (landscapeNow) 0.dp else 6.dp)) {
+                val slider: @Composable (Modifier) -> Unit = { m ->
+                    Slider(value = position.toFloat(), valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
+                        onValueChange = { seekTo(it.toInt(), exact = false); pokeControls() },
+                        onValueChangeFinished = { seekTo(position) }, modifier = m)
+                }
+                if (!landscapeNow) slider(Modifier.fillMaxWidth())
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { if (playing) pause() else start(); pokeControls() }) {
                         Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White)
                     }
                     Text("${formatVideoTime(position)} / ${formatVideoTime(duration)}", color = Color.White, fontSize = 12.sp)
-                    Spacer(Modifier.weight(1f))
+                    if (landscapeNow) slider(Modifier.weight(1f).padding(horizontal = 12.dp)) else Spacer(Modifier.weight(1f))
                     TextButton(onClick = { setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.size]); pokeControls() }) {
                         Text("${if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()}x", color = Color.White, fontWeight = FontWeight.Medium)
                     }
