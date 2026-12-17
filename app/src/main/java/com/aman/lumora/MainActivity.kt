@@ -1454,7 +1454,7 @@ private fun pickerCanAdd(album: AlbumSummary, lib: Library): Boolean = when (alb
 }
 
 @Composable
-private fun PickerSectionHeader(title: String, subtitle: String) {
+internal fun PickerSectionHeader(title: String, subtitle: String) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
         Text(title, color = LumoraColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Text(subtitle, color = LumoraColors.TextSecondary, fontSize = 12.sp)
@@ -1485,7 +1485,7 @@ private fun PickerAlbumTile(album: AlbumSummary, pinned: Boolean = false, onClic
 }
 
 @Composable
-private fun PickerNewTile(label: String, subtitle: String, icon: ImageVector, onClick: () -> Unit) {
+internal fun PickerNewTile(label: String, subtitle: String, icon: ImageVector, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).border(1.dp, LumoraColors.Outline, RoundedCornerShape(16.dp))
         .clickable(onClick = onClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
