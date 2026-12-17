@@ -79,6 +79,29 @@
                 <data android:mimeType="video/*" />
             </intent-filter>
         </activity-alias>
+        <!-- "Open with" for videos and photos from other apps: plays or shows the one file in Lumora's viewer.
+             Pick Lumora and Always to make it the default. Nothing is added to the library. -->
+        <activity
+            android:name=".ExternalViewerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="true"
+            android:label="Lumora"
+            android:theme="@android:style/Theme.Material.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
         <!-- Tools for AI agents through Agent Bridge. Off until Settings > AI agents is turned on. -->
         <service
             android:name=".agent.LumoraAgentTools"
