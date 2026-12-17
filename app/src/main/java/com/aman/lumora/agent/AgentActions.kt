@@ -258,6 +258,9 @@ object AgentActions {
         val send = sendIntent(photos, null)
         val chooser = Intent.createChooser(send, "Share to MemoryBook")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            // Android leaves Lumora's own "MemoryBook album" out of a share menu Lumora opens, so add it first.
+            .putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(Intent(send).setClassName(context,
+                "com.aman.lumora.memorybook.MemoryBookShareActivity")))
         post(context, "Share ${plural(photos.size, "photo")} to MemoryBook?",
             "Tap, then pick MemoryBook and the album. Nothing is shared until you do.", chooser)
         val skipped = items.size - photos.size
