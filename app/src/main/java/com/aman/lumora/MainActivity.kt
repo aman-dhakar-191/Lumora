@@ -1,6 +1,7 @@
 package com.aman.lumora
 
 import com.aman.lumora.agent.agentSettingsItems
+import com.aman.lumora.memorybook.memoryBookSettingsItems
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
@@ -2168,6 +2169,7 @@ private fun SettingsScreen(
             }
         }
         agentSettingsItems { SectionLabel(it, Modifier.padding(top = 12.dp)) }
+        memoryBookSettingsItems { SectionLabel(it, Modifier.padding(top = 12.dp)) }
         item { SectionLabel("Hidden albums", Modifier.padding(top = 12.dp)) }
         if (lumoraOnly.isEmpty()) {
             item {

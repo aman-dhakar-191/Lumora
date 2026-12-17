@@ -5,6 +5,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import com.aman.lumora.LibraryStore
+import com.aman.lumora.memorybook.MemoryBook
+import com.aman.lumora.memorybook.MemoryBookUploads
 import io.github.amandhakar.agenttools.AgentTool
 import io.github.amandhakar.agenttools.AgentToolService
 import io.github.amandhakar.agenttools.ToolResult
@@ -34,12 +36,12 @@ class LumoraAgentTools : AgentToolService() {
             "has already checked; results say how many, and index_photos checks more. photo_location gives a \"lat,lng\" " +
             "that Pinpoint's start_navigation takes as place_id. share_to_whatsapp takes a number from Contacts' " +
             "search_contacts. Ask the user in chat before move_to_trash, set_wallpaper, share_to_whatsapp or " +
-            "share_to_memorybook: the phone doesn't ask again for them, except that Android may ask to confirm Trash."
+            "share_to_memorybook (name the MemoryBook album): the phone doesn't ask again for them, except that Android may ask to confirm Trash."
 
     override fun tools(): List<AgentTool> = listOf(
         findPhotos, listAlbums, photoDetails, previewPhotos, onThisDay, photoLocation, findClutter, listTrash,
         indexPhotos, createAlbum, addToAlbum, removeFromAlbum, moveToTrash, restoreFromTrash, setFavourite,
-        setWallpaper, shareToWhatsApp, shareToMemoryBook,
+        setWallpaper, shareToWhatsApp, listMemoryBookAlbums, shareToMemoryBook,
     )
 
     // ------------------------------------------------------------------------------------------ Helpers
@@ -645,12 +647,31 @@ class LumoraAgentTools : AgentToolService() {
         }
     }
 
+    private val listMemoryBookAlbums = AgentTool(
+        name = "list_memorybook_albums",
+        title = "List MemoryBook albums",
+        description = "MemoryBook albums the user can add pages to (theirs and ones shared with them as editor or " +
+            "contributor), with the id share_to_memorybook takes. Needs the user signed in to MemoryBook in Lumora's Settings.",
+    ) { _ ->
+        if (MemoryBook.signedInEmail() == null) return@AgentTool ToolResult.error("Not signed in to MemoryBook. The user can sign in in Lumora's Settings > MemoryBook.")
+        val list = try { MemoryBook.albums() } catch (e: Exception) { return@AgentTool ToolResult.error(e.message ?: "Couldn't read MemoryBook albums") }
+        ToolResult.json(JSONObject().put("signedInAs", MemoryBook.signedInEmail()).put("albums", JSONArray().apply {
+            list.forEach { put(JSONObject().put("id", it.id).put("title", it.title).put("role", it.role)) }
+        }))
+    }
+
     private val shareToMemoryBook = AgentTool(
         name = "share_to_memorybook",
-        title = "Share to MemoryBook",
-        description = "Gets up to 30 photos ready to add to MemoryBook: puts a notification on the phone that opens the " +
-            "share sheet, where the user picks MemoryBook and then the album. Get the user's OK in chat first.",
-        inputSchema = schema { string("ids_csv", "Photo ids, separated by commas (at most 30)", required = true) },
+        title = "Add to MemoryBook",
+        description = "Adds up to 30 photos to a MemoryBook album as new pages at the end (up to 4 a page, oldest " +
+            "first, keeping when and where each was taken). With album_id (from list_memorybook_albums) Lumora uploads " +
+            "them in the background and shows a notification when done; people the album is shared with will see the " +
+            "pages. Without album_id it puts a notification on the phone that opens the share sheet instead. Get the " +
+            "user's OK in chat first, naming the album.",
+        inputSchema = schema {
+            string("ids_csv", "Photo ids, separated by commas (at most 30)", required = true)
+            string("album_id", "MemoryBook album id from list_memorybook_albums")
+        },
         readOnly = false,
     ) { args ->
         needMedia()
@@ -660,9 +681,26 @@ class LumoraAgentTools : AgentToolService() {
         val (found, missing) = resolve(wanted)
         val photos = found.filter { !it.isVideo }
         if (photos.isEmpty()) return@AgentTool ToolResult.error("None of those ids are photos Lumora can see.")
-        outcome(AgentActions.shareToMemoryBook(this, photos)) {
-            if (missing.isNotEmpty()) put("notFound", JSONArray(missing))
-            if (photos.size < found.size) put("videosLeftOut", found.size - photos.size)
+        val albumId = args.optString("album_id").trim()
+        if (albumId.isEmpty()) {
+            return@AgentTool outcome(AgentActions.shareToMemoryBook(this, photos)) {
+                if (missing.isNotEmpty()) put("notFound", JSONArray(missing))
+                if (photos.size < found.size) put("videosLeftOut", found.size - photos.size)
+            }
         }
+        if (MemoryBook.signedInEmail() == null) return@AgentTool ToolResult.error("Not signed in to MemoryBook. The user can sign in in Lumora's Settings > MemoryBook.")
+        val album = try { MemoryBook.albums() } catch (e: Exception) { return@AgentTool ToolResult.error(e.message ?: "Couldn't read MemoryBook albums") }
+            .firstOrNull { it.id == albumId }
+            ?: return@AgentTool ToolResult.error("No MemoryBook album with id $albumId that this account can add to.")
+        val prepared = photos.mapNotNull { runCatching { MemoryBook.prepare(this, it.uri, it.mimeType) }.getOrNull() }
+        if (prepared.isEmpty()) return@AgentTool ToolResult.error("Lumora couldn't read those photos.")
+        MemoryBookUploads.start(this, album, prepared)
+        ToolResult.json(JSONObject().put("started", true).put("album", album.title).put("photos", prepared.size)
+            .put("note", "Uploading in the background; a notification on the phone says when the pages are added.")
+            .apply {
+                if (missing.isNotEmpty()) put("notFound", JSONArray(missing))
+                if (photos.size < found.size) put("videosLeftOut", found.size - photos.size)
+                if (prepared.size < photos.size) put("unreadable", photos.size - prepared.size)
+            })
     }
 }

@@ -1,0 +1,68 @@
+{
+  "project_info": {
+    "project_number": "613491783764",
+    "project_id": "mynote-d76ff",
+    "storage_bucket": "mynote-d76ff.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:613491783764:android:48513183b8bab50e7c95c1",
+        "android_client_info": {
+          "package_name": "com.aman.lumora"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "613491783764-nu6h802orgbhgereflp89nd25ilacp9m.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBEsVPFKGChc0TIj34Bg3X2OUCWm_mH8nk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "613491783764-nu6h802orgbhgereflp89nd25ilacp9m.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:613491783764:android:48513183b8bab50e7c95c1",
+        "android_client_info": {
+          "package_name": "com.aman.lumora.debug"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "613491783764-nu6h802orgbhgereflp89nd25ilacp9m.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBEsVPFKGChc0TIj34Bg3X2OUCWm_mH8nk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "613491783764-nu6h802orgbhgereflp89nd25ilacp9m.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
