@@ -31,7 +31,8 @@ class LumoraAgentTools : AgentToolService() {
 
     override fun instructions(): String =
         "Lumora is the user's photo gallery. Ids look like ms:123 (photo) or ms:video:123 (video). Start with " +
-            "find_photos or list_albums, then preview_photos to look at a few. Private and hidden albums are never " +
+            "find_photos or list_albums, then preview_photos to look at a few. For what happens in a video, use " +
+            "video_frames (frames with their times on one picture) and video_transcript (the words spoken). Private and hidden albums are never " +
             "visible here, so never guess about them. Searching by place or by words in photos only covers photos Lumora " +
             "has already checked; results say how many, and index_photos checks more. photo_location gives a \"lat,lng\" " +
             "that Pinpoint's start_navigation takes as place_id. share_to_whatsapp takes a number from Contacts' " +
@@ -39,7 +40,7 @@ class LumoraAgentTools : AgentToolService() {
             "share_to_memorybook (name the MemoryBook album): the phone doesn't ask again for them, except that Android may ask to confirm Trash."
 
     override fun tools(): List<AgentTool> = listOf(
-        findPhotos, listAlbums, photoDetails, previewPhotos, onThisDay, photoLocation, findClutter, listTrash,
+        findPhotos, listAlbums, photoDetails, previewPhotos, videoFrames, videoClip, videoTranscript, onThisDay, photoLocation, findClutter, listTrash,
         indexPhotos, createAlbum, addToAlbum, removeFromAlbum, moveToTrash, restoreFromTrash, setFavourite,
         setWallpaper, shareToWhatsApp, listMemoryBookAlbums, shareToMemoryBook,
     )
@@ -311,8 +312,8 @@ class LumoraAgentTools : AgentToolService() {
     private val previewPhotos = AgentTool(
         name = "preview_photos",
         title = "Preview photos",
-        description = "Shows you small pictures of up to 4 photos or videos (a frame for a video), so you can describe " +
-            "them or help the user pick. Use small (384 px) unless detail matters.",
+        description = "Shows you small pictures of up to 4 photos or videos (one frame for a video), so you can describe " +
+            "them or help the user pick. Use small (384 px) unless detail matters. For what happens in a video, use video_frames.",
         inputSchema = schema {
             string("ids_csv", "Ids from find_photos, separated by commas (at most 4)", required = true)
             string("size", "small (384 px, default) or medium (768 px)")
@@ -339,6 +340,124 @@ class LumoraAgentTools : AgentToolService() {
             if (missing.isNotEmpty()) put("notFound", JSONArray(missing))
             if (failed.length() > 0) put("noPreview", failed)
         }, images)
+    }
+
+    /** One video agents may see, by id. */
+    private fun video(args: JSONObject): AgentItem {
+        val id = args.optString("id").trim()
+        require(id.isNotEmpty()) { "id is missing" }
+        val (found, _) = resolve(listOf(id))
+        val item = found.firstOrNull() ?: throw IllegalArgumentException("No video with id $id. Use ids from find_photos.")
+        require(item.isVideo) { "$id is a photo, not a video. Use preview_photos for photos." }
+        return item
+    }
+
+    private fun seconds(args: JSONObject, key: String): Long? =
+        if (!args.has(key) || args.isNull(key)) null else (args.optDouble(key, -1.0).takeIf { it >= 0 }
+            ?: throw IllegalArgumentException("$key must be 0 or more"))?.let { (it * 1000).toLong() }
+
+    private val videoFrames = AgentTool(
+        name = "video_frames",
+        title = "See frames of a video",
+        description = "Shows you what happens in a video: 4 to 8 frames spread evenly across it (or across a part you " +
+            "choose), on one picture, each labelled with its number and time. Ask again with from_seconds and to_seconds " +
+            "to look closer at one part. Sound isn't included; video_transcript gives the words spoken.",
+        inputSchema = schema {
+            string("id", "A video id from find_photos (like ms:video:123)", required = true)
+            integer("count", "How many frames, 4 to 8 (default 6)", min = 4, max = 8)
+            integer("from_seconds", "Start of the part to look at (default the start)", min = 0)
+            integer("to_seconds", "End of the part to look at (default the end)", min = 1)
+            string("size", "small (frames up to 320 px, default) or medium (up to 480 px)")
+        },
+    ) { args ->
+        needMedia()
+        val item = video(args)
+        val count = args.optInt("count", 6).coerceIn(4, 8)
+        val medium = args.optString("size").trim().lowercase() == "medium"
+        val from = seconds(args, "from_seconds")
+        val to = seconds(args, "to_seconds")
+        if (from != null && to != null) require(to > from) { "to_seconds must be after from_seconds" }
+        val sheet = AgentVideo.sheet(
+            this, item, count, from, to,
+            tileSide = if (medium) 480 else 320,
+            maxBytes = ToolResult.MAX_IMAGE_BYTES - 10_000,
+            budgetMs = 8_000,
+        )
+        val tenths = ((to ?: sheet.durationMs) - (from ?: 0)) < 20_000
+        val frames = JSONArray()
+        sheet.frames.forEach { f ->
+            frames.put(JSONObject().put("frame", f.number).put("at", AgentVideo.clock(f.atMs, tenths)).put("ms", f.atMs))
+        }
+        ToolResult.withImages(JSONObject()
+            .put("video", itemJson(item))
+            .put("length", AgentVideo.clock(sheet.durationMs))
+            .put("frames", frames)
+            .put("layout", "${AgentVideo.columns(count)} per row, left to right, top to bottom")
+            .apply { if (!sheet.exact) put("note", "Some frames are the nearest key frame, so their times are approximate.") },
+            listOf(ToolResult.Image(sheet.jpeg, "image/jpeg")))
+    }
+
+    private val videoClip = AgentTool(
+        name = "video_clip",
+        title = "Get a short piece of a video",
+        description = "Sends a short piece of the video file itself (an MP4 of at most about 280 KB, copied without " +
+            "re-encoding, so often only 1 to 3 seconds of a phone video, longer for small WhatsApp videos), as an embedded " +
+            "resource. Only useful if you can watch video files; most models can't, so prefer video_frames.",
+        inputSchema = schema {
+            string("id", "A video id from find_photos (like ms:video:123)", required = true)
+            integer("from_seconds", "Where to start (default 0); the piece starts at the key frame at or before it", min = 0)
+            boolean("sound", "Include the sound (default true)")
+        },
+    ) { args ->
+        needMedia()
+        val item = video(args)
+        val clip = AgentVideo.clip(
+            this, item, seconds(args, "from_seconds") ?: 0L, args.optBoolean("sound", true),
+            maxBytes = ToolResult.MAX_IMAGE_BYTES - 20_000,
+        )
+        ToolResult.withFiles(JSONObject()
+            .put("video", itemJson(item))
+            .put("from", AgentVideo.clock(clip.startMs, true))
+            .put("seconds", Math.round(clip.lengthMs / 100.0) / 10.0)
+            .put("bytes", clip.bytes.size)
+            .put("sound", clip.withSound)
+            .put("mimeType", "video/mp4"),
+            listOf(ToolResult.File(clip.bytes, "video/mp4", "lumora://video/${item.id}/clip?from=${clip.startMs}")))
+    }
+
+    private val videoTranscript = AgentTool(
+        name = "video_transcript",
+        title = "Transcribe a video",
+        description = "Gives you the words spoken in a video (up to its first 5 minutes), transcribed on the phone by " +
+            "Android's on-device speech recognizer. Long videos take a while: if the answer says working, call again " +
+            "with the same arguments after about 15 seconds. Needs Settings > AI agents > Transcribe videos in Lumora.",
+        inputSchema = schema {
+            string("id", "A video id from find_photos (like ms:video:123)", required = true)
+            string("language", "The spoken language as a BCP 47 tag, like en-IN or hi-IN (default the phone's language)")
+        },
+    ) { args ->
+        if (!AgentPrefs(this).transcripts) {
+            return@AgentTool ToolResult.error("Transcripts are off. The user can turn on Transcribe videos in Lumora's Settings > AI agents.")
+        }
+        VideoTranscripts.unavailable(this)?.let { return@AgentTool ToolResult.error(it) }
+        needMedia()
+        val item = video(args)
+        val language = args.optString("language").trim().ifEmpty { null }
+        val job = VideoTranscripts.transcript(this, item, language, waitMs = readBudgetMs)
+        val out = JSONObject().put("video", itemJson(item))
+        when {
+            !job.done -> ToolResult.json(out.put("status", "working")
+                .put("note", "Still transcribing on the phone. Call video_transcript again with the same arguments in about 15 seconds."))
+            job.error != null -> ToolResult.error(job.error!!)
+            else -> ToolResult.json(out.put("status", "done")
+                .put("transcript", job.text.ifEmpty { "" })
+                .put("covered", AgentVideo.clock(job.coveredMs))
+                .apply {
+                    if (job.coveredMs == 0L) put("note", "This video has no sound track.")
+                    else if (job.text.isEmpty()) put("note", "No speech was recognised.")
+                    if (job.cut) put("cut", "Only the first ${VideoTranscripts.MAX_AUDIO_MS / 60_000} minutes were transcribed.")
+                })
+        }
     }
 
     private val onThisDay = AgentTool(
