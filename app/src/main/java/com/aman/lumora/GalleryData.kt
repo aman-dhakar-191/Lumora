@@ -27,7 +27,11 @@ data class GalleryPhoto(
     val isVideo: Boolean = false,
     val mimeType: String = "image/*",
     /** Video length in milliseconds, when the media library knows it; 0 when unknown. */
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    /** The folder as Android names it, case kept, e.g. `DCIM/Camera`; empty when unknown. */
+    val relativePath: String = "",
+    /** MediaStore volume, e.g. `external_primary` or an SD card's id; empty when unknown. */
+    val volume: String = ""
 )
 
 /** An album as the Albums tab shows it: a device folder, a Lumora-only folder or a Lumora album. */
@@ -36,7 +40,10 @@ data class AlbumSummary(
     val name: String,
     val photos: List<GalleryPhoto>,
     val kind: Kind,
-    val folderPath: String = ""
+    val folderPath: String = "",
+    /** For a phone album: its folder with the case kept, e.g. `DCIM/Camera`. */
+    val relativePath: String = "",
+    val volume: String = ""
 ) {
     enum class Kind { Device, LumoraOnly, Lumora }
     val lastUpdated: Long get() = photos.maxOfOrNull { it.dateSeconds } ?: 0L
@@ -148,7 +155,7 @@ fun loadPhotos(
         MediaStore.Files.FileColumns.MEDIA_TYPE,
         MediaStore.MediaColumns.MIME_TYPE,
         pathColumn
-    )
+    ) + volumeColumn()
     val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"
     val selectionArgs = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString())
     val hiddenPaths = lumoraOnly.map { normalizeFolder(it.folderPath) }.toSet()
@@ -164,9 +171,11 @@ fun loadPhotos(
         val mediaType = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
         val mime = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
         val path = cursor.getColumnIndexOrThrow(pathColumn)
+        val volume = volumeIndex(cursor)
         while (cursor.moveToNext()) {
             val rawPath = cursor.getString(path).orEmpty()
-            val folder = normalizeFolder(if (usePath) rawPath else relativeFromAbsolute(File(rawPath).parent.orEmpty()))
+            val relative = (if (usePath) rawPath else relativeFromAbsolute(File(rawPath).parent.orEmpty())).trim('/')
+            val folder = normalizeFolder(relative)
             if (folder in hiddenPaths) continue
             val mediaId = cursor.getLong(id)
             val takenMs = cursor.getLong(taken)
@@ -179,7 +188,9 @@ fun loadPhotos(
                 albumName = cursor.getString(bucketName)?.ifBlank { null } ?: "Other",
                 folderPath = folder,
                 isVideo = false,
-                mimeType = cursor.getString(mime) ?: "image/*"
+                mimeType = cursor.getString(mime) ?: "image/*",
+                relativePath = relative,
+                volume = if (volume >= 0) cursor.getString(volume).orEmpty() else ""
             )
         }
     }
@@ -189,7 +200,7 @@ fun loadPhotos(
         MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DATE_ADDED,
         MediaStore.Video.Media.BUCKET_ID, MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
         MediaStore.Video.Media.MIME_TYPE, pathColumn, MediaStore.Video.VideoColumns.DURATION
-    )
+    ) + volumeColumn()
     try {
         context.contentResolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, videoProjection, null, null,
             "${MediaStore.Video.Media.DATE_ADDED} DESC")?.use { cursor ->
@@ -201,9 +212,11 @@ fun loadPhotos(
             val mime = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.MIME_TYPE)
             val length = cursor.getColumnIndexOrThrow(MediaStore.Video.VideoColumns.DURATION)
             val path = cursor.getColumnIndexOrThrow(pathColumn)
+            val volume = volumeIndex(cursor)
             while (cursor.moveToNext()) {
                 val rawPath = cursor.getString(path).orEmpty()
-                val folder = normalizeFolder(if (usePath) rawPath else relativeFromAbsolute(File(rawPath).parent.orEmpty()))
+                val relative = (if (usePath) rawPath else relativeFromAbsolute(File(rawPath).parent.orEmpty())).trim('/')
+                val folder = normalizeFolder(relative)
                 if (folder in hiddenPaths) continue
                 val mediaId = cursor.getLong(id)
                 result += GalleryPhoto(
@@ -216,7 +229,9 @@ fun loadPhotos(
                     folderPath = folder,
                     isVideo = true,
                     mimeType = cursor.getString(mime) ?: "video/*",
-                    durationMs = cursor.getLong(length)
+                    durationMs = cursor.getLong(length),
+                    relativePath = relative,
+                    volume = if (volume >= 0) cursor.getString(volume).orEmpty() else ""
                 )
             }
         }
@@ -235,6 +250,13 @@ fun loadPhotos(
 }
 
 private fun normalizeFolder(path: String) = path.trim('/').lowercase()
+
+/** The volume column exists from Android 10; older phones have one shared volume. */
+private fun volumeColumn(): Array<String> =
+    if (Build.VERSION.SDK_INT >= 29) arrayOf(MediaStore.MediaColumns.VOLUME_NAME) else emptyArray()
+
+private fun volumeIndex(cursor: android.database.Cursor): Int =
+    if (Build.VERSION.SDK_INT >= 29) cursor.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME) else -1
 
 private fun relativeFromAbsolute(absolute: String): String {
     val root = Environment.getExternalStorageDirectory().absolutePath
@@ -346,7 +368,8 @@ object LumoraOnlyFolders {
                 val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: return@mapNotNull null
                 if (!mime.startsWith("image/") && !mime.startsWith("video/")) return@mapNotNull null
                 GalleryPhoto("file:${file.absolutePath}", Uri.fromFile(file), file.name, file.lastModified() / 1000,
-                    folder.key, folder.name, normalizeFolder(folder.folderPath), mime.startsWith("video/"), mime)
+                    folder.key, folder.name, normalizeFolder(folder.folderPath), mime.startsWith("video/"), mime,
+                    relativePath = folder.folderPath.trim('/'))
             }
         }
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
@@ -361,7 +384,8 @@ object LumoraOnlyFolders {
                     val documentId = cursor.getString(0)
                     val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
                     result += GalleryPhoto("doc:$uri", uri, cursor.getString(1) ?: "Photo", cursor.getLong(3) / 1000,
-                        folder.key, folder.name, normalizeFolder(folder.folderPath), mime.startsWith("video/"), mime)
+                        folder.key, folder.name, normalizeFolder(folder.folderPath), mime.startsWith("video/"), mime,
+                        relativePath = folder.folderPath.trim('/'))
                 }
             }
         } catch (_: Exception) {
@@ -526,7 +550,7 @@ object LumoraOnlyFolders {
         return moved
     }
 
-    private fun scanAndWait(context: Context, paths: List<String>) {
+    internal fun scanAndWait(context: Context, paths: List<String>) {
         if (paths.isEmpty()) return
         val latch = java.util.concurrent.CountDownLatch(paths.size)
         MediaScannerConnection.scanFile(context, paths.toTypedArray(), null) { _, _ -> latch.countDown() }
