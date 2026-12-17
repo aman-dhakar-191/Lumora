@@ -1,5 +1,6 @@
 package com.aman.lumora
 
+import com.aman.lumora.agent.agentSettingsItems
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
@@ -248,6 +249,17 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         scope.launch(Dispatchers.IO) { libraryStore.save(next) }
     }
     fun toast(message: String) { snackbar = message }
+    // An AI agent changed Lumora's albums (Settings > AI agents): reload them so the app doesn't save over the change.
+    LaunchedEffect(Unit) {
+        com.aman.lumora.agent.syncAgentSchedule(context)
+        var seen = com.aman.lumora.agent.LibraryChanges.version.value
+        com.aman.lumora.agent.LibraryChanges.version.collect { v ->
+            if (v != seen) {
+                seen = v
+                library = withContext(Dispatchers.IO) { libraryStore.load() }
+            }
+        }
+    }
     LaunchedEffect(sharedUris) {
         if (sharedUris.isEmpty()) return@LaunchedEffect
         val incoming = withContext(Dispatchers.IO) {
@@ -1853,6 +1865,7 @@ private fun SettingsScreen(
                 Switch(checked = secureScreenshots, onCheckedChange = onSecureScreenshotsChange)
             }
         }
+        agentSettingsItems { SectionLabel(it, Modifier.padding(top = 12.dp)) }
         item { SectionLabel("Hidden albums", Modifier.padding(top = 12.dp)) }
         if (lumoraOnly.isEmpty()) {
             item {
