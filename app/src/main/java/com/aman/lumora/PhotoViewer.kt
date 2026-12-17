@@ -474,7 +474,7 @@ fun <T> MediaViewer(
                 Column(Modifier.weight(1f)) {
                     Text(nameOf(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]), color = Color.White,
                         fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                    Text("${pagerState.currentPage.coerceAtMost(items.lastIndex) + 1} of ${items.size}",
+                    if (items.size > 1) Text("${pagerState.currentPage.coerceAtMost(items.lastIndex) + 1} of ${items.size}",
                         color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
                 }
                 if (onShare != null) IconButton(onClick = { onShare(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]) }) {
