@@ -544,7 +544,13 @@ fun PhotoViewer(
                             context, "${context.packageName}.files", java.io.File(uri.path.orEmpty())) else uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-            context.startActivity(Intent.createChooser(share, "Share photo"))
+            val chooser = Intent.createChooser(share, "Share photo")
+            // Android's share menu leaves out Lumora's own "MemoryBook album" when Lumora opens it, so add it first.
+            if (photo.uri.scheme != "file" && photo.mimeType.startsWith("image/")) {
+                chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(Intent(share).setClassName(context,
+                    "com.aman.lumora.memorybook.MemoryBookShareActivity")))
+            }
+            context.startActivity(chooser)
         }),
         onClose = onClose
     )
