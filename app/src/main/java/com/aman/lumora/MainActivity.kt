@@ -669,6 +669,10 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                         privateInstantClose = false
                         privateOpen = true
                     }),
+                    onShare = {
+                        val items = selected.mapNotNull { photoByKey[it] }
+                        if (items.isNotEmpty()) shareGalleryItems(context, items)
+                    },
                     onAddToAlbum = { addToAlbumCount = selected.size; showAddToAlbum = true },
                     onRemoveFromAlbum = {
                         val id = selectionScope.lumoraAlbumId ?: return@SelectionActions
@@ -1305,6 +1309,7 @@ private fun SelectionActions(
     onDelete: () -> Unit,
     onRestore: () -> Unit,
     onMoveToPrivate: (() -> Unit)?,
+    onShare: () -> Unit,
     onAddToAlbum: () -> Unit,
     onRemoveFromAlbum: () -> Unit
 ) {
@@ -1334,11 +1339,46 @@ private fun SelectionActions(
                     Icon(Icons.Rounded.EnhancedEncryption, "Move to Private Space")
                 }
             }
+            FilledTonalIconButton(onClick = onShare, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Rounded.Share, "Share")
+            }
             Button(onClick = onAddToAlbum, modifier = Modifier.weight(1f).height(48.dp)) {
                 Icon(Icons.Rounded.LibraryAdd, null); Spacer(Modifier.width(8.dp)); Text("Add to album")
             }
         }
     }
+}
+
+/**
+ * Shares gallery photos and videos through Android's share menu. Only gallery items reach here: Private Space has its own
+ * screen. Lumora's own "MemoryBook album" is put first for photos, since Android leaves it out when Lumora opens the menu.
+ */
+private fun shareGalleryItems(context: android.content.Context, items: List<GalleryPhoto>) {
+    val uris = ArrayList(items.map { it.uri })
+    val type = when {
+        items.size == 1 -> items.first().mimeType.ifBlank { "*/*" }
+        items.all { it.mimeType.startsWith("image/") } -> "image/*"
+        items.all { it.mimeType.startsWith("video/") } -> "video/*"
+        else -> "*/*"
+    }
+    val share = (if (uris.size == 1) android.content.Intent(android.content.Intent.ACTION_SEND)
+        .putExtra(android.content.Intent.EXTRA_STREAM, uris.first())
+    else android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE)
+        .putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, uris)).apply {
+        setType(type)
+        // Lets the receiving app read every item, not just the first.
+        clipData = android.content.ClipData.newRawUri(null, uris.first()).also { clip ->
+            uris.drop(1).forEach { clip.addItem(android.content.ClipData.Item(it)) }
+        }
+        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    val chooser = android.content.Intent.createChooser(share, if (items.size == 1) "Share" else "Share ${items.size} items")
+    if (items.all { it.mimeType.startsWith("image/") && it.uri.scheme != "file" }) {
+        chooser.putExtra(android.content.Intent.EXTRA_INITIAL_INTENTS, arrayOf(android.content.Intent(share)
+            .setClassName(context, "com.aman.lumora.memorybook.MemoryBookShareActivity")))
+    }
+    runCatching { context.startActivity(chooser) }
+        .onFailure { android.widget.Toast.makeText(context, "No app can share these.", android.widget.Toast.LENGTH_SHORT).show() }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
