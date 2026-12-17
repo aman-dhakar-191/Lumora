@@ -135,6 +135,25 @@ private enum class Tab { Photos, Albums, Settings }
 /** What the selection bar acts on: the Photos tab, or one album's grid. */
 private data class SelectionScope(val lumoraAlbumId: String? = null)
 
+/**
+ * A Recently deleted step. Phone items ([media]) go through Android's own prompt first; hidden
+ * albums' files and picked items are handled by Lumora once that is approved (or straight away).
+ */
+private data class BinAction(
+    val kind: Kind,
+    val media: List<Uri> = emptyList(),
+    val hiddenPhotos: List<GalleryPhoto> = emptyList(),
+    val picked: List<GalleryPhoto> = emptyList(),
+    val hiddenBin: List<RecentlyDeleted.Item> = emptyList()
+) {
+    enum class Kind { Trash, Restore, DeleteForever, Purge }
+    val total: Int get() = media.size + hiddenPhotos.size + picked.size + hiddenBin.size
+    val galleryKeys: Set<String> get() = (hiddenPhotos + picked).map { it.key }.toSet()
+}
+
+private fun dayText(days: Int) = if (days == 1) "1 day" else "$days days"
+private fun itemsText(n: Int) = if (n == 1) "1 item" else "$n items"
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Unit = {}) {
@@ -195,6 +214,14 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     var encryptProgressFraction by remember { mutableFloatStateOf(0f) }
     var snackbar by remember { mutableStateOf<String?>(null) }
     val snackbarHost = remember { SnackbarHostState() }
+    // Recently deleted: what is in the bin, how long it is kept, and steps waiting on Android's prompt.
+    var binItems by remember { mutableStateOf<List<RecentlyDeleted.Item>>(emptyList()) }
+    var showBin by remember { mutableStateOf(false) }
+    var binKeepDays by remember { mutableIntStateOf(RecentlyDeleted.keepDays(context)) }
+    var binNeedsApproval by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingBin by remember { mutableStateOf<BinAction?>(null) }
+    var confirmBin by remember { mutableStateOf<BinAction?>(null) }
+    var binViewerKey by remember { mutableStateOf<String?>(null) }
 
     val settings = remember { context.getSharedPreferences("lumora_settings", android.content.Context.MODE_PRIVATE) }
     var homeAlbumMode by remember { mutableStateOf(settings.getString("home_album_mode", "all") ?: "all") }
@@ -239,6 +266,18 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         loading = true
         val loaded = library ?: withContext(Dispatchers.IO) { libraryStore.load() }.also { library = it }
         photos = withContext(Dispatchers.IO) { loadPhotos(context, loaded.lumoraOnly, loaded.pickedMedia) }
+        // Anything kept longer than the Recently deleted setting goes now. Phone items Android
+        // won't let Lumora remove on its own wait for the owner's OK.
+        val keep = RecentlyDeleted.keepDays(context)
+        val (bin, purge) = withContext(Dispatchers.IO) {
+            val listed = RecentlyDeleted.list(context, loaded.lumoraOnly)
+            val purge = RecentlyDeleted.purgeExpired(context, listed, keep)
+            (if (purge.removed > 0) RecentlyDeleted.list(context, loaded.lumoraOnly) else listed) to purge
+        }
+        binItems = bin
+        binNeedsApproval = purge.needsApproval
+        if (bin.isEmpty()) binViewerKey = null
+        if (purge.removed > 0) snackbar = "Deleted ${itemsText(purge.removed)} for good after ${dayText(keep)} in Recently deleted."
         loading = false
     }
     LaunchedEffect(hasAccess, videoAccess) { if (hasAccess) refresh() }
@@ -370,7 +409,108 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
 
     fun toggle(photo: GalleryPhoto) { if (photo.key in selected) selected.remove(photo.key) else selected.add(photo.key) }
     fun openPhoto(list: List<GalleryPhoto>, photo: GalleryPhoto) { if (selecting) toggle(photo) else viewer = list to photo.key }
-    fun goTo(next: Tab) { selected.clear(); openAlbumKey = null; showAlbumVideos = false; showAlbumAllPhotos = false; search = ""; searchOpen = false; if (tab != Tab.Settings) lastTab = tab; tab = next; mediaFilter = "Home" }
+    fun goTo(next: Tab) { selected.clear(); openAlbumKey = null; showAlbumVideos = false; showAlbumAllPhotos = false; showBin = false; search = ""; searchOpen = false; if (tab != Tab.Settings) lastTab = tab; tab = next; mediaFilter = "Home" }
+
+    // ---- Recently deleted ---------------------------------------------------------------------
+    fun finishBin(action: BinAction) {
+        scope.launch {
+            val legacy = !RecentlyDeleted.androidBin
+            val (lumoraDone, legacyDone) = withContext(Dispatchers.IO) {
+                when (action.kind) {
+                    BinAction.Kind.Trash -> action.hiddenPhotos.count { RecentlyDeleted.moveHiddenToBin(context, it) } to
+                        (if (legacy) RecentlyDeleted.deleteLegacy(context, action.media) else 0)
+                    BinAction.Kind.Restore -> action.hiddenBin.count { RecentlyDeleted.restoreHidden(context, it) } to 0
+                    BinAction.Kind.DeleteForever, BinAction.Kind.Purge -> action.hiddenBin.count { RecentlyDeleted.deleteHidden(context, it) } to 0
+                }
+            }
+            if (action.picked.isNotEmpty()) {
+                val pickedKeys = action.picked.map { it.key }.toSet()
+                updateLibrary { current -> current.copy(pickedMedia = current.pickedMedia.filterNot { it.key in pickedKeys }) }
+            }
+            // Android's prompt was approved, so every phone item it covered is done.
+            val mediaDone = if (legacy) legacyDone else action.media.size
+            val done = mediaDone + lumoraDone
+            val failed = action.total - action.picked.size - done
+            val keep = RecentlyDeleted.keepDays(context)
+            toast(listOfNotNull(
+                when (action.kind) {
+                    BinAction.Kind.Trash -> when {
+                        done == 0 -> null
+                        legacy && legacyDone > 0 -> "Deleted ${itemsText(legacyDone)} for good (Android 10 and older has no Recently deleted)." +
+                            if (lumoraDone > 0) " Moved ${itemsText(lumoraDone)} from hidden albums to Recently deleted." else ""
+                        else -> "Moved ${itemsText(done)} to Recently deleted. You can restore them for ${dayText(keep)}."
+                    }
+                    BinAction.Kind.Restore -> if (done > 0) "Restored ${itemsText(done)}." else null
+                    BinAction.Kind.DeleteForever -> if (done > 0) "Deleted ${itemsText(done)} for good." else null
+                    BinAction.Kind.Purge -> if (done > 0) "Deleted ${itemsText(done)} for good after ${dayText(keep)} in Recently deleted." else null
+                },
+                if (action.picked.isNotEmpty()) "Removed ${itemsText(action.picked.size)} you picked from Lumora. The originals weren't touched." else null,
+                if (failed > 0) "${itemsText(failed)} couldn't be changed and stayed where they were." else null
+            ).joinToString(" ").ifBlank { "Nothing changed." })
+            if (action.kind == BinAction.Kind.Trash) selected.clear()
+            if (action.kind == BinAction.Kind.Restore || action.kind == BinAction.Kind.DeleteForever) selected.clear()
+            if (action.kind == BinAction.Kind.Purge) binNeedsApproval = emptyList()
+            // An open photo moves on to the next one once its photo is gone.
+            viewer?.let { (list, key) ->
+                val gone = action.galleryKeys + list.filter { it.uri in action.media }.map { it.key }
+                if (action.kind == BinAction.Kind.Trash && key in gone) {
+                    val index = list.indexOfFirst { it.key == key }
+                    val rest = list.filterNot { it.key in gone }
+                    viewer = if (rest.isEmpty()) null else rest to rest[index.coerceIn(0, rest.lastIndex)].key
+                }
+            }
+            refresh()
+        }
+    }
+    val binLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val action = pendingBin ?: return@rememberLauncherForActivityResult
+        pendingBin = null
+        if (result.resultCode == Activity.RESULT_OK) finishBin(action)
+        else toast(when (action.kind) {
+            BinAction.Kind.Restore -> "Android didn't allow the restore, so nothing changed."
+            BinAction.Kind.Purge -> "Android kept the older items. You can delete them from Recently deleted."
+            else -> "Android didn't allow it, so nothing was deleted."
+        })
+    }
+    fun runBin(action: BinAction, confirmed: Boolean = false) {
+        if (action.total == 0) return
+        if (action.media.isNotEmpty() && RecentlyDeleted.androidBin) {
+            val request = runCatching {
+                when (action.kind) {
+                    BinAction.Kind.Trash -> RecentlyDeleted.trashRequest(context, action.media)
+                    BinAction.Kind.Restore -> RecentlyDeleted.restoreRequest(context, action.media)
+                    BinAction.Kind.DeleteForever, BinAction.Kind.Purge -> RecentlyDeleted.deleteRequest(context, action.media)
+                }
+            }.getOrNull()
+            if (request == null) { toast("Android didn't open its prompt, so nothing changed."); return }
+            // Android's own prompt is the confirmation.
+            pendingBin = action
+            binLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+            return
+        }
+        // No Android prompt for these, so Lumora asks before anything is deleted. A restore needs no question.
+        if (!confirmed && action.kind != BinAction.Kind.Restore) { confirmBin = action; return }
+        finishBin(action)
+    }
+    fun deleteFromGallery(items: List<GalleryPhoto>) {
+        val action = BinAction(BinAction.Kind.Trash,
+            media = items.filter { RecentlyDeleted.isMediaStore(it.uri) }.map { it.uri },
+            hiddenPhotos = items.filter { RecentlyDeleted.isHiddenFile(it) },
+            picked = items.filter { RecentlyDeleted.isPicked(it) })
+        if (action.total == 0) { toast("These can't be deleted from Lumora."); return }
+        runBin(action)
+    }
+    fun binAction(kind: BinAction.Kind, items: List<RecentlyDeleted.Item>) =
+        BinAction(kind, media = items.filterNot { it.hidden }.map { it.uri }, hiddenBin = items.filter { it.hidden })
+    // Items kept past the setting that Android must approve: asked about at most once a day.
+    LaunchedEffect(binNeedsApproval) {
+        if (binNeedsApproval.isNotEmpty() && pendingBin == null && !privateOpen && RecentlyDeleted.androidBin &&
+            RecentlyDeleted.mayAskToPurge(context)) {
+            RecentlyDeleted.markAskedToPurge(context)
+            toast("${itemsText(binNeedsApproval.size)} have been in Recently deleted longer than ${dayText(RecentlyDeleted.keepDays(context))}. Android asks before they're deleted for good.")
+            runBin(BinAction(BinAction.Kind.Purge, media = binNeedsApproval))
+        }
+    }
 
     fun hideAlbum(album: AlbumSummary, run: () -> LumoraOnlyFolders.Outcome) {
         scope.launch {
@@ -480,10 +620,11 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         transferToPhoneAlbum(items, target, move)
     }
 
-    BackHandler(enabled = !privateOpen && (selecting || openAlbumKey != null || showAlbumVideos || showAlbumAllPhotos || searchOpen || tab != Tab.Photos)) {
+    BackHandler(enabled = !privateOpen && (selecting || openAlbumKey != null || showAlbumVideos || showAlbumAllPhotos || showBin || searchOpen || tab != Tab.Photos)) {
         when {
             selecting -> selected.clear()
             searchOpen -> { searchOpen = false; search = "" }
+            showBin -> showBin = false
             openAlbumKey != null -> openAlbumKey = null
             showAlbumVideos -> showAlbumVideos = false
             showAlbumAllPhotos -> showAlbumAllPhotos = false
@@ -513,7 +654,13 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 }
             } else if (selecting) {
                 SelectionActions(
-                    inLumoraAlbum = selectionScope.lumoraAlbumId != null,
+                    inLumoraAlbum = selectionScope.lumoraAlbumId != null && !showBin,
+                    inBin = showBin,
+                    onDelete = {
+                        if (showBin) runBin(binAction(BinAction.Kind.DeleteForever, binItems.filter { it.key in selected }))
+                        else deleteFromGallery(selected.mapNotNull { photoByKey[it] })
+                    },
+                    onRestore = { runBin(binAction(BinAction.Kind.Restore, binItems.filter { it.key in selected })) },
                     onMoveToPrivate = if (!addToPrivateEnabled) null else ({
                         privateIncoming = selected.mapNotNull { photoByKey[it] }
                         privateIncomingFromShare = false
@@ -539,8 +686,9 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     count = selected.size,
                     onClear = { selected.clear() },
                     onSelectAll = {
-                        val collection = when { openAlbum != null -> openAlbumPhotos; showAlbumVideos -> albumVideos; showAlbumAllPhotos -> albumPhotos; else -> filteredHomePhotos }
-                        val all = collection.map { it.key }
+                        val all = if (showBin) binItems.map { it.key } else when {
+                            openAlbum != null -> openAlbumPhotos; showAlbumVideos -> albumVideos; showAlbumAllPhotos -> albumPhotos; else -> filteredHomePhotos
+                        }.map { it.key }
                         selected.clear(); selected.addAll(all)
                     }
                 )
@@ -548,16 +696,16 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 Header(
                     tab = tab,
                     album = openAlbum,
-                    photoCount = if (showAlbumAllPhotos) albumPhotos.size else timeline.size,
+                    photoCount = if (showBin) binItems.size else if (showAlbumAllPhotos) albumPhotos.size else timeline.size,
                     loading = loading,
-                    photoFilter = when { showAlbumVideos -> "Videos"; showAlbumAllPhotos -> "All"; else -> "Home" },
+                    photoFilter = when { showBin -> "Deleted"; showAlbumVideos -> "Videos"; showAlbumAllPhotos -> "All"; else -> "Home" },
                     videoCount = if (showAlbumVideos) albumVideos.size else videoCount,
                     searchOpen = searchOpen,
                     search = search,
                     canSearch = hasAccess && tab != Tab.Settings && (tab == Tab.Photos || openAlbum != null || showAlbumVideos || showAlbumAllPhotos),
                     onSearchToggle = { searchOpen = !searchOpen; if (!searchOpen) search = "" },
                     onSearchChange = { search = it },
-                    onBack = { if (showAlbumVideos) showAlbumVideos = false else if (showAlbumAllPhotos) showAlbumAllPhotos = false else if (mediaFilter != "Home") mediaFilter = "Home" else openAlbumKey = null; search = ""; searchOpen = false },
+                    onBack = { if (showBin) showBin = false else if (showAlbumVideos) showAlbumVideos = false else if (showAlbumAllPhotos) showAlbumAllPhotos = false else if (mediaFilter != "Home") mediaFilter = "Home" else openAlbumKey = null; search = ""; searchOpen = false },
                     onSettings = { goTo(Tab.Settings) },
                     onCloseSettings = { tab = lastTab }
                 )
@@ -568,6 +716,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 tab == Tab.Settings -> "settings"
                 tab == Tab.Photos -> "photos"
                 openAlbum != null -> "album:${openAlbum.key}"
+                showBin -> "deleted"
                 showAlbumAllPhotos -> "all"
                 showAlbumVideos -> "videos"
                 else -> "albums"
@@ -584,6 +733,12 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     photoDismissDirection = photoDismissDirection,
                     onPhotoDismissDirectionChange = { photoDismissDirection = it; settings.edit().putString("photo_dismiss_direction", it).apply() },
                     secureScreenshots = secureScreenshots,
+                    binKeepDays = binKeepDays,
+                    onBinKeepDaysChange = { days ->
+                        binKeepDays = days
+                        RecentlyDeleted.setKeepDays(context, days)
+                        scope.launch { refresh() }
+                    },
                     motion = motion,
                     onMotionChange = {
                         motion = it
@@ -655,6 +810,16 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                         emptyText = if (album?.kind == AlbumSummary.Kind.Lumora) "Select photos in Photos, then tap Add to album" else "This album is empty",
                         onOpen = { openPhoto(albumItems, it) }, onLongPress = ::toggle, locator = thumbnailLocator)
                 }
+                shown == "deleted" -> RecentlyDeletedScreen(
+                    items = binItems, selected = selected, loading = loading, keepDays = binKeepDays,
+                    waitingCount = binNeedsApproval.size,
+                    onOpen = { item -> if (selecting) { if (item.key in selected) selected.remove(item.key) else selected.add(item.key) } else binViewerKey = item.key },
+                    onLongPress = { item -> if (item.key in selected) selected.remove(item.key) else selected.add(item.key) },
+                    onRestoreAll = { runBin(binAction(BinAction.Kind.Restore, binItems)) },
+                    onDeleteAll = { runBin(binAction(BinAction.Kind.DeleteForever, binItems)) },
+                    onDeleteWaiting = { runBin(BinAction(BinAction.Kind.Purge, media = binNeedsApproval)) },
+                    onChangeKeep = { goTo(Tab.Settings) }
+                )
                 shown == "all" -> PhotoGrid(albumPhotos.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) },
                     selected, loading, grouped = search.isBlank(), emptyText = "No photos found on this device.",
                     onOpen = { openPhoto(albumPhotos, it) }, onLongPress = ::toggle, locator = thumbnailLocator)
@@ -682,6 +847,8 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     pinnedAlbums = (visibleLumoraAlbums + visibleDeviceAlbums).filter { it.key in pinned },
                     onOpenAll = { showAlbumAllPhotos = true; showAlbumVideos = false; selected.clear(); search = ""; searchOpen = false },
                     onOpenVideos = { showAlbumVideos = true; showAlbumAllPhotos = false; selected.clear(); search = ""; searchOpen = false },
+                    binCount = binItems.size,
+                    onOpenBin = { showBin = true; showAlbumVideos = false; showAlbumAllPhotos = false; selected.clear(); search = ""; searchOpen = false },
                     onRequestVideoAccess = {
                         if (Build.VERSION.SDK_INT >= 33) videoPermissionLauncher.launch(Manifest.permission.READ_MEDIA_VIDEO)
                         else permissionLauncher.launch(permissions)
@@ -775,7 +942,41 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         }
     }
 
-    viewer?.let { (list, key) -> PhotoViewer(list, key, dragToCloseDirection = photoDismissDirection, locator = thumbnailLocator, animate = motion.photos, onClose = { viewer = null }) }
+    viewer?.let { (list, key) -> PhotoViewer(list, key, dragToCloseDirection = photoDismissDirection, locator = thumbnailLocator, animate = motion.photos,
+        onDelete = { photo -> deleteFromGallery(listOf(photo)) }, onClose = { viewer = null }) }
+    binViewerKey?.takeIf { binItems.isNotEmpty() }?.let { key ->
+        PhotoViewer(binItems.map { it.asPhoto() }, key, dragToCloseDirection = photoDismissDirection, animate = motion.photos,
+            canShare = false,
+            onRestore = { photo -> binItems.firstOrNull { it.key == photo.key }?.let { runBin(binAction(BinAction.Kind.Restore, listOf(it))) } },
+            onDelete = { photo -> binItems.firstOrNull { it.key == photo.key }?.let { runBin(binAction(BinAction.Kind.DeleteForever, listOf(it))) } },
+            deleteForever = true, onClose = { binViewerKey = null })
+    }
+    confirmBin?.let { action ->
+        val n = action.total
+        val permanent = action.kind == BinAction.Kind.DeleteForever || action.kind == BinAction.Kind.Purge ||
+            (action.kind == BinAction.Kind.Trash && !RecentlyDeleted.androidBin && action.media.isNotEmpty())
+        val onlyPicked = action.kind == BinAction.Kind.Trash && action.picked.size == n
+        AlertDialog(
+            onDismissRequest = { confirmBin = null },
+            title = { Text(when {
+                onlyPicked -> "Remove ${itemsText(n)} from Lumora?"
+                permanent -> "Delete ${itemsText(n)} for good?"
+                else -> "Move ${itemsText(n)} to Recently deleted?"
+            }) },
+            text = { Text(when {
+                onlyPicked -> "You picked these with Android's photo picker, so Lumora only shows them. The originals stay where they are."
+                action.kind == BinAction.Kind.Trash && permanent -> "Android 10 and older has no Recently deleted, so phone photos and videos can't be restored. Hidden albums' items still go to Recently deleted."
+                permanent -> "They can't be restored."
+                else -> "You can restore them from Albums > Recently deleted for ${dayText(binKeepDays)}."
+            }) },
+            confirmButton = {
+                TextButton(onClick = { confirmBin = null; runBin(action, confirmed = true) }) {
+                    Text(if (onlyPicked) "Remove" else if (permanent) "Delete for good" else "Delete", color = LumoraColors.Danger)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmBin = null }) { Text("Cancel") } }
+        )
+    }
 
     // Add to album opens full screen. Pinned albums come first, then Lumora's albums, then the
     // phone's albums, hidden ones included (as the Albums tab shows them). Private Space albums
@@ -1023,7 +1224,7 @@ private fun Header(
 ) {
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if ((album != null && tab == Tab.Albums) || (tab == Tab.Photos && photoFilter != "Home") || (tab == Tab.Albums && photoFilter in listOf("Videos", "All"))) {
+            if ((album != null && tab == Tab.Albums) || (tab == Tab.Photos && photoFilter != "Home") || (tab == Tab.Albums && photoFilter in listOf("Videos", "All", "Deleted"))) {
                 IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Back", tint = LumoraColors.TextPrimary) }
             } else Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -1034,6 +1235,7 @@ private fun Header(
                         album != null -> album.name
                         tab == Tab.Albums && photoFilter == "Videos" -> "Videos"
                         tab == Tab.Albums && photoFilter == "All" -> "All photos"
+                        tab == Tab.Albums && photoFilter == "Deleted" -> "Recently deleted"
                         tab == Tab.Albums -> "Albums"
                         tab == Tab.Photos && photoFilter == "All" -> "All photos"
                         tab == Tab.Photos && photoFilter == "Videos" -> "Videos"
@@ -1049,6 +1251,7 @@ private fun Header(
                             if (album.kind == AlbumSummary.Kind.LumoraOnly) " · hidden" else ""
                         (tab == Tab.Photos || tab == Tab.Albums) && photoFilter == "Videos" -> "$videoCount videos"
                         tab == Tab.Albums && photoFilter == "All" -> "$photoCount photos"
+                        tab == Tab.Albums && photoFilter == "Deleted" -> itemsText(photoCount)
                         tab == Tab.Photos && photoFilter == "All" -> "$photoCount items"
                         loading && photoCount == 0 -> "Finding your photos…"
                         else -> "$photoCount items"
@@ -1095,14 +1298,35 @@ private fun SelectionBar(count: Int, onClear: () -> Unit, onSelectAll: () -> Uni
 }
 
 @Composable
-private fun SelectionActions(inLumoraAlbum: Boolean, onMoveToPrivate: (() -> Unit)?, onAddToAlbum: () -> Unit, onRemoveFromAlbum: () -> Unit) {
+private fun SelectionActions(
+    inLumoraAlbum: Boolean,
+    inBin: Boolean,
+    onDelete: () -> Unit,
+    onRestore: () -> Unit,
+    onMoveToPrivate: (() -> Unit)?,
+    onAddToAlbum: () -> Unit,
+    onRemoveFromAlbum: () -> Unit
+) {
     Surface(color = LumoraColors.NavBar) {
         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (inBin) {
+                OutlinedButton(onClick = onRestore, modifier = Modifier.weight(1f).height(48.dp)) {
+                    Icon(Icons.Rounded.RestoreFromTrash, null); Spacer(Modifier.width(8.dp)); Text("Restore")
+                }
+                Button(onClick = onDelete, modifier = Modifier.weight(1f).height(48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = LumoraColors.Danger, contentColor = LumoraColors.OnAccent)) {
+                    Icon(Icons.Rounded.DeleteForever, null); Spacer(Modifier.width(8.dp)); Text("Delete")
+                }
+                return@Row
+            }
             if (inLumoraAlbum) {
                 OutlinedButton(onClick = onRemoveFromAlbum, modifier = Modifier.weight(1f).height(48.dp)) {
                     Icon(Icons.Rounded.RemoveCircleOutline, null); Spacer(Modifier.width(8.dp)); Text("Remove")
                 }
+            }
+            FilledTonalIconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Rounded.DeleteOutline, "Delete")
             }
             if (onMoveToPrivate != null) {
                 FilledTonalIconButton(onClick = onMoveToPrivate, modifier = Modifier.size(48.dp)) {
@@ -1404,7 +1628,8 @@ private fun PhotoGrid(
     emptyText: String,
     onOpen: (GalleryPhoto) -> Unit,
     onLongPress: (GalleryPhoto) -> Unit,
-    locator: ThumbnailLocator? = null
+    locator: ThumbnailLocator? = null,
+    cornerLabel: ((GalleryPhoto) -> String?)? = null
 ) {
     if (photos.isEmpty()) { EmptyState(loading, emptyText); return }
     val monthFormat = remember { SimpleDateFormat("MMMM yyyy", Locale.getDefault()) }
@@ -1444,6 +1669,11 @@ private fun PhotoGrid(
                     if (photo.isVideo) {
                         VideoDurationBadge(rememberVideoDuration(photo), Modifier.align(Alignment.BottomEnd).padding(6.dp))
                     }
+                    cornerLabel?.invoke(photo)?.let { label ->
+                        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(8.dp))
+                                .background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 6.dp, vertical = 2.dp))
+                    }
                     if (selected.isNotEmpty()) {
                         Box(Modifier.align(Alignment.TopStart).padding(6.dp).size(22.dp).clip(CircleShape)
                             .background(if (isSelected) LumoraColors.Accent else Color.Black.copy(alpha = 0.35f))
@@ -1457,6 +1687,53 @@ private fun PhotoGrid(
     }
 }
 
+// ---- Recently deleted -------------------------------------------------------------------------------
+
+@Composable
+private fun RecentlyDeletedScreen(
+    items: List<RecentlyDeleted.Item>,
+    selected: List<String>,
+    loading: Boolean,
+    keepDays: Int,
+    waitingCount: Int,
+    onOpen: (RecentlyDeleted.Item) -> Unit,
+    onLongPress: (RecentlyDeleted.Item) -> Unit,
+    onRestoreAll: () -> Unit,
+    onDeleteAll: () -> Unit,
+    onDeleteWaiting: () -> Unit,
+    onChangeKeep: () -> Unit
+) {
+    val now = remember(items) { System.currentTimeMillis() / 1000 }
+    val photos = remember(items) { items.map { it.asPhoto() } }
+    val byKey = remember(items) { items.associateBy { it.key } }
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            Text("Deleted photos and videos stay here for ${dayText(keepDays)}, then they're deleted for good." +
+                if (!RecentlyDeleted.androidBin) " On this Android version only hidden albums use Recently deleted." else "",
+                color = LumoraColors.TextSecondary, fontSize = 13.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onChangeKeep, contentPadding = PaddingValues(horizontal = 0.dp)) { Text("Change how long") }
+                Spacer(Modifier.weight(1f))
+                if (items.isNotEmpty() && selected.isEmpty()) {
+                    TextButton(onClick = onRestoreAll) { Text("Restore all") }
+                    TextButton(onClick = onDeleteAll) { Text("Delete all", color = LumoraColors.Danger) }
+                }
+            }
+            if (waitingCount > 0) {
+                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(14.dp)).background(LumoraColors.Surface)
+                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${itemsText(waitingCount)} are past ${dayText(keepDays)}. Android needs your OK to delete them.",
+                        color = LumoraColors.TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onDeleteWaiting) { Text("Delete now") }
+                }
+            }
+        }
+        PhotoGrid(photos, selected, loading, grouped = false, emptyText = "Nothing in Recently deleted",
+            onOpen = { photo -> byKey[photo.key]?.let(onOpen) }, onLongPress = { photo -> byKey[photo.key]?.let(onLongPress) },
+            cornerLabel = { photo -> byKey[photo.key]?.let { BinRules.daysLeftLabel(BinRules.daysLeft(it.deletedAtSeconds, keepDays, now)) } })
+    }
+}
+
 // ---- Albums -----------------------------------------------------------------------------------------
 
 @Composable
@@ -1466,6 +1743,8 @@ private fun AlbumsScreen(
     pinnedAlbums: List<AlbumSummary>,
     onOpenAll: () -> Unit,
     onOpenVideos: () -> Unit,
+    binCount: Int,
+    onOpenBin: () -> Unit,
     onRequestVideoAccess: () -> Unit,
     lumoraAlbums: List<AlbumSummary>,
     deviceAlbums: List<AlbumSummary>,
@@ -1540,7 +1819,7 @@ private fun AlbumsScreen(
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Pinned", color = LumoraColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
-                    Text("${pinnedAlbums.size + 2}", color = LumoraColors.TextSecondary, fontSize = 12.sp)
+                    Text("${pinnedAlbums.size + 3}", color = LumoraColors.TextSecondary, fontSize = 12.sp)
                 }
             }
             item { HomeShortcutCard("All photos", photos.size, Icons.Rounded.PhotoLibrary, photos.firstOrNull()?.uri, null, onOpenAll) }
@@ -1549,6 +1828,8 @@ private fun AlbumsScreen(
                 HomeShortcutCard("Videos", videos.size, Icons.Rounded.Videocam, videos.firstOrNull()?.uri,
                     if (videoAccess) null else "Allow access", if (videoAccess) onOpenVideos else onRequestVideoAccess)
             }
+            // No cover picture: deleted photos shouldn't greet you on the Albums tab.
+            item { HomeShortcutCard("Recently deleted", binCount, Icons.Rounded.DeleteOutline, null, null, onOpenBin) }
             items(pinnedAlbums, key = { "album-shortcut:${it.key}" }) { album ->
                 HomeAlbumCard(album, onOpen = { onOpen(album) }, onTogglePin = { onTogglePin(album) })
             }
@@ -1604,7 +1885,7 @@ private fun AlbumsScreen(
 
 private fun screenDepth(screen: String) = when {
     screen == "settings" -> 2
-    screen.startsWith("album:") || screen == "all" || screen == "videos" -> 1
+    screen.startsWith("album:") || screen == "all" || screen == "videos" || screen == "deleted" -> 1
     else -> 0
 }
 
@@ -1768,6 +2049,8 @@ private fun SettingsScreen(
     onPhotoDismissDirectionChange: (String) -> Unit,
     secureScreenshots: Boolean,
     onSecureScreenshotsChange: (Boolean) -> Unit,
+    binKeepDays: Int,
+    onBinKeepDaysChange: (Int) -> Unit,
     motion: MotionSettings,
     onMotionChange: (MotionSettings) -> Unit,
     lumoraOnly: List<Library.LumoraOnlyFolder>,
@@ -1845,6 +2128,25 @@ private fun SettingsScreen(
                 videoGestures = it
                 context.getSharedPreferences("lumora_settings", android.content.Context.MODE_PRIVATE).edit().putBoolean("video_gestures", it).apply()
             }
+        }
+        item { SectionLabel("Recently deleted", Modifier.padding(top = 12.dp)) }
+        item {
+            Text("How long deleted photos and videos stay in Recently deleted before they're deleted for good.",
+                color = LumoraColors.TextSecondary, fontSize = 13.sp)
+        }
+        BinRules.KEEP_CHOICES.forEach { days ->
+            item(key = "keep-$days") {
+                SettingsChoice(dayText(days), when (days) {
+                    1 -> "Deleted for good the next day"
+                    7 -> "One week"
+                    15 -> "About two weeks"
+                    else -> "The longest Android allows"
+                }, binKeepDays == days) { onBinKeepDaysChange(days) }
+            }
+        }
+        item {
+            Text("Lumora clears older items when you open it. Without All files access, Android asks you first. Android empties its own bin after 30 days whatever this says.",
+                color = LumoraColors.TextMuted, fontSize = 12.sp)
         }
         item { SectionLabel("Privacy", Modifier.padding(top = 12.dp)) }
         item {

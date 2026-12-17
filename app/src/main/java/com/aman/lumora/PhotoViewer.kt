@@ -25,6 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -200,6 +203,9 @@ fun <T> MediaViewer(
     animate: Boolean = true,
     onShare: ((T) -> Unit)? = null,
     onMoveOut: ((T) -> Unit)? = null,
+    onRestore: ((T) -> Unit)? = null,
+    onDelete: ((T) -> Unit)? = null,
+    deleteForever: Boolean = false,
     onClose: () -> Unit
 ) {
     if (items.isEmpty()) return
@@ -232,7 +238,7 @@ fun <T> MediaViewer(
         closing = true
         if (!animate) { currentOnClose(); return }
         scope.launch {
-            val key = keyOf(items[pagerState.currentPage])
+            val key = keyOf(items[pagerState.currentPage.coerceAtMost(items.lastIndex)])
             heroPage = pagerState.currentPage
             if (locator != null) {
                 // The grid may need to scroll to this photo first; give it two frames to lay out.
@@ -316,7 +322,7 @@ fun <T> MediaViewer(
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
-                userScrollEnabled = !closing && !fullscreen.value && (zoomScales[keyOf(items[pagerState.currentPage])] ?: 1f) <= 1.001f,
+                userScrollEnabled = !closing && !fullscreen.value && (zoomScales[keyOf(items[pagerState.currentPage.coerceAtMost(items.lastIndex)])] ?: 1f) <= 1.001f,
                 key = { page -> keyOf(items[page]) }
             ) { page ->
                 val photo = items[page]
@@ -463,20 +469,27 @@ fun <T> MediaViewer(
                     Icon(Icons.Rounded.ArrowBack, contentDescription = "Close viewer", tint = Color.White)
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(nameOf(items[pagerState.currentPage]), color = Color.White,
+                    Text(nameOf(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]), color = Color.White,
                         fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                    Text("${pagerState.currentPage + 1} of ${items.size}",
+                    Text("${pagerState.currentPage.coerceAtMost(items.lastIndex) + 1} of ${items.size}",
                         color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
                 }
-                if (onShare != null) IconButton(onClick = { onShare(items[pagerState.currentPage]) }) {
+                if (onShare != null) IconButton(onClick = { onShare(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]) }) {
                     Icon(Icons.Rounded.Share, contentDescription = "Share photo", tint = Color.White)
                 }
-                if (onMoveOut != null) IconButton(onClick = { onMoveOut(items[pagerState.currentPage]) }) {
+                if (onMoveOut != null) IconButton(onClick = { onMoveOut(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]) }) {
                     Icon(Icons.Rounded.LockOpen, contentDescription = "Move out of Private Space", tint = Color.White)
+                }
+                if (onRestore != null) IconButton(onClick = { onRestore(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]) }) {
+                    Icon(Icons.Rounded.RestoreFromTrash, contentDescription = "Restore", tint = Color.White)
+                }
+                if (onDelete != null) IconButton(onClick = { onDelete(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]) }) {
+                    Icon(if (deleteForever) Icons.Rounded.DeleteForever else Icons.Rounded.DeleteOutline,
+                        contentDescription = if (deleteForever) "Delete for good" else "Delete", tint = Color.White)
                 }
             }
 
-            if (!isVideo(items[pagerState.currentPage])) Text(
+            if (!isVideo(items[pagerState.currentPage.coerceAtMost(items.lastIndex)])) Text(
                 "Swipe to browse  ·  Pinch to zoom",
                 color = Color.White.copy(alpha = 0.72f),
                 fontSize = 12.sp,
@@ -498,6 +511,10 @@ fun PhotoViewer(
     dragToCloseDirection: String = "down",
     locator: ThumbnailLocator? = null,
     animate: Boolean = true,
+    canShare: Boolean = true,
+    onRestore: ((GalleryPhoto) -> Unit)? = null,
+    onDelete: ((GalleryPhoto) -> Unit)? = null,
+    deleteForever: Boolean = false,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -517,7 +534,8 @@ fun PhotoViewer(
             LumoraVideoPlayer(photo.key, active, open = { player -> player.setDataSource(context, photo.uri); null }, gestures = gestures)
         },
         dragToCloseDirection = dragToCloseDirection, locator = locator, animate = animate,
-        onShare = { photo ->
+        onRestore = onRestore, onDelete = onDelete, deleteForever = deleteForever,
+        onShare = if (!canShare) null else ({ photo ->
             val share = Intent(Intent.ACTION_SEND).apply {
                         type = photo.mimeType
                         val uri = photo.uri
@@ -527,7 +545,7 @@ fun PhotoViewer(
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
             context.startActivity(Intent.createChooser(share, "Share photo"))
-        },
+        }),
         onClose = onClose
     )
 }
