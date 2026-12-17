@@ -363,7 +363,8 @@ object LumoraOnlyFolders {
         val treeUri = Uri.parse(folder.treeUri)
         if (treeUri.scheme == "file") {
             val files = File(treeUri.path ?: return emptyList()).listFiles() ?: return emptyList()
-            return files.filter { it.isFile }.mapNotNull { file ->
+            // Dot files are skipped: that is where Recently deleted keeps a hidden album's deleted files.
+            return files.filter { it.isFile && !it.name.startsWith(".") }.mapNotNull { file ->
                 val ext = file.extension.lowercase()
                 val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: return@mapNotNull null
                 if (!mime.startsWith("image/") && !mime.startsWith("video/")) return@mapNotNull null
@@ -381,6 +382,7 @@ object LumoraOnlyFolders {
                 while (cursor.moveToNext()) {
                     val mime = cursor.getString(2).orEmpty()
                     if (!mime.startsWith("image/") && !mime.startsWith("video/")) continue
+                    if (cursor.getString(1)?.startsWith(".") == true) continue
                     val documentId = cursor.getString(0)
                     val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
                     result += GalleryPhoto("doc:$uri", uri, cursor.getString(1) ?: "Photo", cursor.getLong(3) / 1000,
@@ -483,7 +485,7 @@ object LumoraOnlyFolders {
     }
 
     private fun mediaFiles(directory: File): List<File> =
-        directory.listFiles()?.filter { it.isFile && it.extension.lowercase() in mediaExtensions } ?: emptyList()
+        directory.listFiles()?.filter { it.isFile && !it.name.startsWith(".") && it.extension.lowercase() in mediaExtensions } ?: emptyList()
 
     /** Lower-case paths of photos and videos directly in [directory] that Android lists, or null if the query failed. */
     private fun listedPaths(context: Context, directory: File): Set<String>? {
