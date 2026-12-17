@@ -542,7 +542,7 @@ fun PhotoViewer(
         },
         dragToCloseDirection = dragToCloseDirection, locator = locator, animate = animate,
         onRestore = onRestore, onDelete = onDelete, deleteForever = deleteForever,
-        onMemoryBook = if (!canShare) null else ({ photo ->
+        onMemoryBook = if (!canShare || onRestore != null) null else ({ photo ->
             context.startActivity(Intent(Intent.ACTION_SEND).setClassName(context,
                 "com.aman.lumora.memorybook.MemoryBookShareActivity")
                 .setType(photo.mimeType).putExtra(Intent.EXTRA_STREAM, photo.uri)
