@@ -9,6 +9,19 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <!-- Lets Hide album mark a folder in one tap. Lumora is distributed outside Google Play. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
+    <!-- AI agents (Settings > AI agents, off by default): photo locations, wallpaper, and the notifications that
+         hand a share or a Trash confirmation to the user. -->
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <queries>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+        <intent>
+            <action android:name="android.intent.action.SEND_MULTIPLE" />
+            <data android:mimeType="image/*" />
+        </intent>
+    </queries>
     <application
         android:name=".LumoraApplication"
         android:allowBackup="false"
@@ -61,5 +74,23 @@
                 <data android:mimeType="video/*" />
             </intent-filter>
         </activity-alias>
+        <!-- Tools for AI agents through Agent Bridge. Off until Settings > AI agents is turned on. -->
+        <service
+            android:name=".agent.LumoraAgentTools"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.amandhakar.agenttools.TOOL_SERVICE" />
+            </intent-filter>
+            <meta-data
+                android:name="io.github.amandhakar.agenttools.DESCRIPTION"
+                android:value="Find and preview photos, make albums, share to WhatsApp or MemoryBook, clean up, favourites, wallpaper" />
+        </service>
+        <receiver android:name=".agent.AgentDailyReceiver" android:exported="false" />
+        <activity
+            android:name=".agent.AgentRequestActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 </manifest>

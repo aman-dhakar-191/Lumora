@@ -1,0 +1,668 @@
+package com.aman.lumora.agent
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import com.aman.lumora.LibraryStore
+import io.github.amandhakar.agenttools.AgentTool
+import io.github.amandhakar.agenttools.AgentToolService
+import io.github.amandhakar.agenttools.ToolResult
+import io.github.amandhakar.agenttools.schema
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+/**
+ * Lumora's tools for AI agents (Agent Tools SDK). Off until the user turns on Settings > AI agents, and each agent
+ * app must be allowed once from a notification. Agents only ever see what [AgentMedia.all] lists: never Private
+ * Space, Hidden Space or hidden albums, not even their names or counts.
+ */
+class LumoraAgentTools : AgentToolService() {
+
+    override fun isEnabled(): Boolean = AgentPrefs(this).enabled
+
+    override fun eventsEnabled(): Boolean = AgentPrefs(this).let { it.enabled && it.events }
+
+    override fun instructions(): String =
+        "Lumora is the user's photo gallery. Ids look like ms:123 (photo) or ms:video:123 (video). Start with " +
+            "find_photos or list_albums, then preview_photos to look at a few. Private and hidden albums are never " +
+            "visible here, so never guess about them. Searching by place or by words in photos only covers photos Lumora " +
+            "has already checked; results say how many, and index_photos checks more. photo_location gives a \"lat,lng\" " +
+            "that Pinpoint's start_navigation takes as place_id. share_to_whatsapp takes a number from Contacts' " +
+            "search_contacts. Ask the user in chat before move_to_trash, set_wallpaper, share_to_whatsapp or " +
+            "share_to_memorybook: the phone doesn't ask again for them, except that Android may ask to confirm Trash."
+
+    override fun tools(): List<AgentTool> = listOf(
+        findPhotos, listAlbums, photoDetails, previewPhotos, onThisDay, photoLocation, findClutter, listTrash,
+        indexPhotos, createAlbum, addToAlbum, removeFromAlbum, moveToTrash, restoreFromTrash, setFavourite,
+        setWallpaper, shareToWhatsApp, shareToMemoryBook,
+    )
+
+    // ------------------------------------------------------------------------------------------ Helpers
+
+    private val zone: ZoneId get() = ZoneId.systemDefault()
+    private val timeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
+    private fun localTime(seconds: Long): String =
+        if (seconds <= 0) "" else Instant.ofEpochSecond(seconds).atZone(zone).format(timeFormat)
+
+    private fun itemJson(item: AgentItem, extra: JSONObject.() -> Unit = {}): JSONObject = JSONObject()
+        .put("id", item.id)
+        .put("name", item.name)
+        .put("taken", localTime(item.dateSeconds))
+        .put("kind", if (item.isVideo) "video" else if (item.isScreenshot) "screenshot" else "photo")
+        .put("album", item.albumName)
+        .put("sizeMB", Math.round(item.sizeBytes / 104857.6) / 10.0)
+        .apply {
+            if (item.width > 0) put("width", item.width).put("height", item.height)
+            if (item.isVideo && item.durationMs > 0) put("seconds", item.durationMs / 1000)
+            if (item.isFavorite) put("favourite", true)
+            extra()
+        }
+
+    private fun parseDate(s: String, field: String): LocalDate? {
+        val t = s.trim()
+        if (t.isEmpty()) return null
+        return try {
+            LocalDate.parse(t)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("$field must look like 2026-12-17")
+        }
+    }
+
+    private fun ids(args: JSONObject, max: Int): List<String> {
+        val arr = args.optJSONArray("ids") ?: throw IllegalArgumentException("ids is missing")
+        val out = (0 until arr.length()).map { arr.optString(it).trim() }.filter { it.isNotEmpty() }.distinct()
+        require(out.isNotEmpty()) { "ids is empty" }
+        require(out.size <= max) { "At most $max ids at once" }
+        return out
+    }
+
+    /** The items for [ids] among what agents may see. Unknown, hidden or private ids are reported as not found. */
+    private fun resolve(ids: List<String>): Pair<List<AgentItem>, List<String>> = AgentMedia.byIds(this, ids)
+
+    private fun outcome(o: AgentActions.Outcome, extra: JSONObject.() -> Unit = {}): ToolResult = when (o) {
+        is AgentActions.Outcome.Done -> ToolResult.json(JSONObject().put("done", o.count).put("note", o.note).apply(extra))
+        is AgentActions.Outcome.AskedOnPhone -> ToolResult.json(JSONObject().put("waitingOnPhone", true).put("note", o.note).apply(extra))
+        is AgentActions.Outcome.Failed -> ToolResult.error(o.message)
+    }
+
+    private fun canReadLocation(): Boolean = Build.VERSION.SDK_INT < 29 ||
+        checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    private fun needMedia() {
+        val p = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
+        if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) {
+            throw SecurityException("Lumora can't read photos. Open Lumora once and allow photo access.")
+        }
+    }
+
+    private fun saveLibrary(change: (com.aman.lumora.Library) -> com.aman.lumora.Library): com.aman.lumora.Library {
+        val store = LibraryStore(this)
+        synchronized(LibraryChanges) {
+            val next = change(store.load())
+            store.save(next)
+            LibraryChanges.changed()
+            return next
+        }
+    }
+
+    // Read tools wait at most 20 s at the bridge, so slow work gets a smaller budget.
+    private val readBudgetMs = 11_000L
+
+    // ------------------------------------------------------------------------------------------ Find
+
+    private val findPhotos = AgentTool(
+        name = "find_photos",
+        title = "Find photos",
+        description = "Finds photos and videos, newest first, by date range, album, kind, favourites, place (where they " +
+            "were taken) and words in the photo (like a Wi-Fi password or a receipt). Returns total matches, counts by " +
+            "month, and up to `limit` items with id, name, time taken, album and size. Place and text search only " +
+            "cover photos Lumora has checked so far; the result says how many.",
+        inputSchema = schema {
+            string("from", "First day, like 2026-11-01 (local time)")
+            string("to", "Last day, like 2026-11-30 (local time)")
+            string("album", "Album name (phone album like Camera or WhatsApp Images, or a Lumora album), or an album id from list_albums")
+            string("kind", "photos, videos, screenshots or all (default all)")
+            boolean("favourites", "Only favourites")
+            string("place", "A place name, like Goa or Hyderabad; matches photos taken within its area")
+            string("near", "\"lat,lng\" to match photos taken near a point (use with radius_km)")
+            integer("radius_km", "Distance for place or near (default from the place, or 5 km)", min = 1, max = 2000)
+            string("text", "Words that appear in the photo, like \"wifi password\" or \"invoice\"")
+            integer("limit", "Most items to return (default 20)", min = 1, max = 100)
+            integer("offset", "Skip this many matches, for the next page", min = 0)
+        },
+    ) { args ->
+        needMedia()
+        val prefs = AgentPrefs(this)
+        val library = AgentMedia.library(this)
+        var items = AgentMedia.all(this, library)
+        val from = parseDate(args.optString("from"), "from")
+        val to = parseDate(args.optString("to"), "to")
+        if (from != null) {
+            val start = from.atStartOfDay(zone).toEpochSecond()
+            items = items.filter { it.dateSeconds >= start }
+        }
+        if (to != null) {
+            val end = to.plusDays(1).atStartOfDay(zone).toEpochSecond()
+            items = items.filter { it.dateSeconds < end }
+        }
+        when (args.optString("kind").trim().lowercase().ifEmpty { "all" }) {
+            "photos", "photo" -> items = items.filter { !it.isVideo && !it.isScreenshot }
+            "videos", "video" -> items = items.filter { it.isVideo }
+            "screenshots", "screenshot" -> items = items.filter { it.isScreenshot }
+            "all" -> Unit
+            else -> throw IllegalArgumentException("kind must be photos, videos, screenshots or all")
+        }
+        if (args.optBoolean("favourites", false)) items = items.filter { it.isFavorite }
+        val albumArg = args.optString("album").trim()
+        if (albumArg.isNotEmpty()) {
+            val lumoraAlbum = library.albums.firstOrNull { it.key == albumArg || it.name.equals(albumArg, ignoreCase = true) }
+            items = if (lumoraAlbum != null) {
+                val keys = lumoraAlbum.items.toSet()
+                items.filter { it.id in keys }
+            } else {
+                val byKey = items.filter { it.albumKey == albumArg }
+                byKey.ifEmpty { items.filter { it.albumName.equals(albumArg, ignoreCase = true) } }
+            }
+        }
+        val notes = JSONArray()
+        var checked: JSONObject? = null
+
+        val placeArg = args.optString("place").trim()
+        val nearArg = args.optString("near").trim()
+        if (placeArg.isNotEmpty() || nearArg.isNotEmpty()) {
+            if (!prefs.places) return@AgentTool ToolResult.error("Searching by place is off in Lumora's Settings > AI agents.")
+            if (!canReadLocation()) return@AgentTool ToolResult.error("Lumora doesn't have Android's photo location permission. Turn on \"Where photos were taken\" in Lumora's Settings > AI agents.")
+            val center: Places.Place = if (nearArg.isNotEmpty()) {
+                val parts = nearArg.split(',').map { it.trim().toDoubleOrNull() }
+                require(parts.size == 2 && parts[0] != null && parts[1] != null) { "near must look like 15.49,73.82" }
+                Places.Place(nearArg, parts[0]!!, parts[1]!!, 5.0)
+            } else {
+                Places.find(this, placeArg, 1).firstOrNull()
+                    ?: return@AgentTool ToolResult.error("Couldn't find a place called \"$placeArg\" (the phone's place lookup may need internet).")
+            }
+            val radius = if (args.has("radius_km")) args.optInt("radius_km").toDouble() else center.radiusKm
+            val photos = items.filter { !it.isVideo }
+            val progress = MediaIndex.ensureLocations(this, photos, readBudgetMs)
+            items = photos.filter { p ->
+                val loc = MediaIndex.location(this, p) ?: return@filter false
+                Places.distanceKm(center.lat, center.lng, loc.first, loc.second) <= radius
+            }
+            checked = JSONObject().put("place", center.label).put("radiusKm", radius)
+                .put("photosCheckedForPlace", progress.done).put("photosInRange", progress.total)
+            if (progress.done < progress.total) notes.put("Only ${progress.done} of ${progress.total} photos have been checked for where they were taken. Call index_photos with what=places to check more, then search again.")
+        }
+
+        val textArg = args.optString("text").trim()
+        var snippets: Map<String, String> = emptyMap()
+        if (textArg.isNotEmpty()) {
+            if (!prefs.readText) return@AgentTool ToolResult.error("Searching words in photos is off in Lumora's Settings > AI agents.")
+            val photos = items.filter { !it.isVideo }
+            val budget = if (checked != null) readBudgetMs / 3 else readBudgetMs
+            val progress = MediaIndex.ensureText(this, photos, budget)
+            val hits = MediaIndex.searchText(this, photos, textArg)
+            snippets = hits.associate { it.first.id to it.second }
+            items = hits.map { it.first }
+            (checked ?: JSONObject().also { checked = it })
+                .put("photosReadForText", progress.done).put("photosToRead", progress.total)
+            if (progress.done < progress.total) notes.put("Lumora has read the words in ${progress.done} of ${progress.total} photos so far. Call index_photos with what=text to read more, then search again.")
+        }
+
+        val limit = args.optInt("limit", 20).coerceIn(1, 100)
+        val offset = args.optInt("offset", 0).coerceAtLeast(0)
+        val months = items.groupingBy {
+            if (it.dateSeconds <= 0) "unknown" else Instant.ofEpochSecond(it.dateSeconds).atZone(zone).let { d -> "%04d-%02d".format(d.year, d.monthValue) }
+        }.eachCount()
+        val out = JSONArray()
+        items.drop(offset).take(limit).forEach { item ->
+            out.put(itemJson(item) { snippets[item.id]?.let { put("textMatch", it) } })
+        }
+        ToolResult.json(JSONObject()
+            .put("total", items.size)
+            .put("returned", out.length())
+            .put("offset", offset)
+            .put("byMonth", JSONObject(months.toSortedMap(compareByDescending { it }) as Map<*, *>))
+            .apply {
+                if (items.isNotEmpty()) put("newest", localTime(items.first().dateSeconds)).put("oldest", localTime(items.last().dateSeconds))
+                checked?.let { put("search", it) }
+                if (notes.length() > 0) put("notes", notes)
+            }
+            .put("items", out))
+    }
+
+    private val listAlbums = AgentTool(
+        name = "list_albums",
+        title = "List albums",
+        description = "Lists the phone's albums (folders like Camera or WhatsApp Images) and Lumora's own albums, with " +
+            "id, name, photo and video counts and the newest item's date. Hidden and private albums are never listed.",
+        inputSchema = schema {
+            integer("limit", "Most albums to return (default 50)", min = 1, max = 200)
+        },
+    ) { args ->
+        needMedia()
+        val library = AgentMedia.library(this)
+        val items = AgentMedia.all(this, library)
+        val limit = args.optInt("limit", 50).coerceIn(1, 200)
+        val phone = JSONArray()
+        items.groupBy { it.albumKey }.values
+            .sortedByDescending { list -> list.maxOf { it.dateSeconds } }
+            .take(limit)
+            .forEach { list ->
+                val first = list.first()
+                phone.put(JSONObject()
+                    .put("id", first.albumKey)
+                    .put("name", first.albumName)
+                    .put("folder", first.relativePath)
+                    .put("photos", list.count { !it.isVideo })
+                    .put("videos", list.count { it.isVideo })
+                    .put("newest", localTime(list.maxOf { it.dateSeconds })))
+            }
+        val visible = items.associateBy { it.id }
+        val lumora = JSONArray()
+        library.albums.forEach { a ->
+            val inside = a.items.mapNotNull { visible[it] }
+            lumora.put(JSONObject()
+                .put("id", a.key)
+                .put("name", a.name)
+                .put("photos", inside.count { !it.isVideo })
+                .put("videos", inside.count { it.isVideo })
+                .put("newest", localTime(inside.maxOfOrNull { it.dateSeconds } ?: 0)))
+        }
+        ToolResult.json(JSONObject().put("phoneAlbums", phone).put("lumoraAlbums", lumora))
+    }
+
+    private val photoDetails = AgentTool(
+        name = "photo_details",
+        title = "Photo details",
+        description = "Details of up to 20 photos or videos by id: time taken, album, folder, size, and, when Lumora " +
+            "has checked them and the switches are on, where they were taken and the words in them.",
+        inputSchema = schema {
+            string("ids_csv", "Ids from find_photos, separated by commas", required = true)
+        },
+    ) { args ->
+        needMedia()
+        val wanted = args.optString("ids_csv").split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        require(wanted.isNotEmpty()) { "ids_csv is empty" }
+        require(wanted.size <= 20) { "At most 20 ids at once" }
+        val prefs = AgentPrefs(this)
+        val (found, missing) = resolve(wanted)
+        val out = JSONArray()
+        found.forEach { item ->
+            val loc = if (prefs.places && !item.isVideo) MediaIndex.location(this, item) else null
+            val place = loc?.let { Places.describe(this, it.first, it.second) }
+            val text = if (prefs.readText && !item.isVideo) MediaIndex.text(this, item) else null
+            out.put(itemJson(item) {
+                put("folder", item.relativePath)
+                if (loc != null) put("location", "%.5f,%.5f".format(loc.first, loc.second))
+                if (place != null) put("place", place)
+                if (!text.isNullOrBlank()) put("text", text.take(600))
+            })
+        }
+        ToolResult.json(JSONObject().put("items", out).apply { if (missing.isNotEmpty()) put("notFound", JSONArray(missing)) })
+    }
+
+    private val previewPhotos = AgentTool(
+        name = "preview_photos",
+        title = "Preview photos",
+        description = "Shows you small pictures of up to 4 photos or videos (a frame for a video), so you can describe " +
+            "them or help the user pick. Use small (384 px) unless detail matters.",
+        inputSchema = schema {
+            string("ids_csv", "Ids from find_photos, separated by commas (at most 4)", required = true)
+            string("size", "small (384 px, default) or medium (768 px)")
+        },
+    ) { args ->
+        needMedia()
+        val wanted = args.optString("ids_csv").split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        require(wanted.isNotEmpty()) { "ids_csv is empty" }
+        require(wanted.size <= 4) { "At most 4 previews at once" }
+        val side = if (args.optString("size").trim().lowercase() == "medium") 768 else 384
+        val (found, missing) = resolve(wanted)
+        val images = ArrayList<ToolResult.Image>()
+        val shown = JSONArray()
+        val failed = JSONArray()
+        found.forEach { item ->
+            val bytes = AgentMedia.preview(this, item, side, if (side > 400) 70 else 75)
+            if (bytes == null) failed.put(item.id) else {
+                images += ToolResult.Image(bytes, "image/jpeg")
+                shown.put(itemJson(item))
+            }
+        }
+        if (images.isEmpty()) return@AgentTool ToolResult.error("Lumora couldn't make a preview of those items.")
+        ToolResult.withImages(JSONObject().put("shown", shown).apply {
+            if (missing.isNotEmpty()) put("notFound", JSONArray(missing))
+            if (failed.length() > 0) put("noPreview", failed)
+        }, images)
+    }
+
+    private val onThisDay = AgentTool(
+        name = "on_this_day",
+        title = "On this day",
+        description = "Photos and videos taken on this month and day in earlier years (today unless a date is given), " +
+            "grouped by year, newest first. Screenshots are left out.",
+        inputSchema = schema {
+            string("date", "A day like 2026-12-17 (default today)")
+            integer("limit", "Most items to return (default 30)", min = 1, max = 100)
+        },
+    ) { args ->
+        needMedia()
+        val day = parseDate(args.optString("date"), "date") ?: LocalDate.now(zone)
+        val hits = AgentDaily.onThisDay(this, AgentMedia.all(this), day)
+        val limit = args.optInt("limit", 30).coerceIn(1, 100)
+        val years = JSONObject()
+        hits.groupBy { Instant.ofEpochSecond(it.dateSeconds).atZone(zone).year }.forEach { (y, list) -> years.put(y.toString(), list.size) }
+        ToolResult.json(JSONObject()
+            .put("day", day.toString())
+            .put("total", hits.size)
+            .put("byYear", years)
+            .put("items", JSONArray().apply { hits.take(limit).forEach { put(itemJson(it)) } }))
+    }
+
+    private val photoLocation = AgentTool(
+        name = "photo_location",
+        title = "Where a photo was taken",
+        description = "Where one photo was taken, from its own location data: \"lat,lng\" (which Pinpoint's " +
+            "start_navigation takes as place_id) and a place name when the phone can look it up.",
+        inputSchema = schema { string("id", "Photo id from find_photos", required = true) },
+    ) { args ->
+        needMedia()
+        if (!AgentPrefs(this).places) return@AgentTool ToolResult.error("Photo locations are off in Lumora's Settings > AI agents.")
+        if (!canReadLocation()) return@AgentTool ToolResult.error("Lumora doesn't have Android's photo location permission. Turn on \"Where photos were taken\" in Lumora's Settings > AI agents.")
+        val id = args.optString("id").trim()
+        val item = resolve(listOf(id)).first.firstOrNull() ?: return@AgentTool ToolResult.error("No photo with id $id")
+        if (item.isVideo) return@AgentTool ToolResult.error("Videos don't carry a location Lumora can read; pick a photo.")
+        MediaIndex.ensureLocations(this, listOf(item), 5_000)
+        val loc = MediaIndex.location(this, item)
+            ?: return@AgentTool ToolResult.json(JSONObject().put("id", id).put("hasLocation", false)
+                .put("note", "This photo has no location saved in it."))
+        val latLng = "%.6f,%.6f".format(java.util.Locale.ROOT, loc.first, loc.second)
+        ToolResult.json(JSONObject()
+            .put("id", id)
+            .put("hasLocation", true)
+            .put("latLng", latLng)
+            .put("place", Places.describe(this, loc.first, loc.second) ?: JSONObject.NULL)
+            .put("taken", localTime(item.dateSeconds)))
+    }
+
+    // ------------------------------------------------------------------------------------------ Clean up
+
+    private val findClutter = AgentTool(
+        name = "find_clutter",
+        title = "Find clutter",
+        description = "Finds what could be cleared: duplicates (exact copies; the oldest copy is listed first and " +
+            "should be kept), large_videos, or old_screenshots. Returns ids and how much space they take. It deletes " +
+            "nothing; move_to_trash does, after the user agrees.",
+        inputSchema = schema {
+            string("what", "duplicates, large_videos or old_screenshots", required = true)
+            integer("limit", "Most groups or items (default 20)", min = 1, max = 100)
+            integer("min_mb", "For large_videos: smallest size in MB (default 100)", min = 1)
+            integer("older_than_days", "For old_screenshots: age in days (default 90)", min = 1)
+        },
+    ) { args ->
+        needMedia()
+        val items = AgentMedia.all(this)
+        val limit = args.optInt("limit", 20).coerceIn(1, 100)
+        fun mb(bytes: Long) = Math.round(bytes / 104857.6) / 10.0
+        when (args.optString("what").trim().lowercase()) {
+            "duplicates" -> {
+                val groups = Cleanup.duplicateGroups(this, items, limit)
+                val extraBytes = groups.sumOf { g -> g.drop(1).sumOf { it.sizeBytes } }
+                ToolResult.json(JSONObject()
+                    .put("groups", JSONArray().apply {
+                        groups.forEach { g ->
+                            put(JSONObject().put("keep", g.first().id).put("copies", JSONArray(g.drop(1).map { it.id }))
+                                .put("items", JSONArray().apply { g.forEach { put(itemJson(it)) } }))
+                        }
+                    })
+                    .put("copiesCount", groups.sumOf { it.size - 1 })
+                    .put("spaceSavedMB", mb(extraBytes)))
+            }
+            "large_videos" -> {
+                val min = args.optInt("min_mb", 100).toLong() * 1024 * 1024
+                val list = Cleanup.largeVideos(items, min, limit)
+                ToolResult.json(JSONObject().put("items", JSONArray().apply { list.forEach { put(itemJson(it)) } })
+                    .put("totalMB", mb(list.sumOf { it.sizeBytes })))
+            }
+            "old_screenshots" -> {
+                val list = Cleanup.oldScreenshots(items, args.optInt("older_than_days", 90), limit)
+                ToolResult.json(JSONObject().put("items", JSONArray().apply { list.forEach { put(itemJson(it)) } })
+                    .put("totalMB", mb(list.sumOf { it.sizeBytes })))
+            }
+            else -> ToolResult.error("what must be duplicates, large_videos or old_screenshots")
+        }
+    }
+
+    private val listTrash = AgentTool(
+        name = "list_trash",
+        title = "List Trash",
+        description = "Photos and videos in Android's Trash (kept 30 days), most recently trashed first, with the trash id " +
+            "restore_from_trash takes.",
+        inputSchema = schema { integer("limit", "Most items (default 30)", min = 1, max = 200) },
+    ) { args ->
+        needMedia()
+        val list = AgentActions.trashed(this, args.optInt("limit", 30).coerceIn(1, 200))
+        ToolResult.json(JSONObject().put("items", JSONArray().apply {
+            list.forEach { (uri, name) -> put(JSONObject().put("trashId", uri.toString()).put("name", name)) }
+        }))
+    }
+
+    private val indexPhotos = AgentTool(
+        name = "index_photos",
+        title = "Check more photos",
+        description = "Lets Lumora spend up to `seconds` checking more photos (newest first) for where they were taken " +
+            "(what=places) or the words in them (what=text), so place and text searches cover more. Safe to repeat.",
+        inputSchema = schema {
+            string("what", "places or text", required = true)
+            integer("seconds", "How long to work (default 60)", min = 5, max = 80)
+        },
+        readOnly = false,
+    ) { args ->
+        needMedia()
+        val prefs = AgentPrefs(this)
+        val photos = AgentMedia.all(this).filter { !it.isVideo }
+        val budget = args.optInt("seconds", 60).coerceIn(5, 80) * 1000L
+        val p = when (args.optString("what").trim().lowercase()) {
+            "places", "place", "location" -> {
+                if (!prefs.places) return@AgentTool ToolResult.error("Photo locations are off in Lumora's Settings > AI agents.")
+                if (!canReadLocation()) return@AgentTool ToolResult.error("Lumora doesn't have Android's photo location permission.")
+                MediaIndex.ensureLocations(this, photos, budget)
+            }
+            "text", "words" -> {
+                if (!prefs.readText) return@AgentTool ToolResult.error("Reading words in photos is off in Lumora's Settings > AI agents.")
+                MediaIndex.ensureText(this, photos, budget)
+            }
+            else -> return@AgentTool ToolResult.error("what must be places or text")
+        }
+        ToolResult.json(JSONObject().put("checked", p.done).put("ofPhotos", p.total).put("complete", p.done >= p.total))
+    }
+
+    // ------------------------------------------------------------------------------------------ Organise
+
+    private val createAlbum = AgentTool(
+        name = "create_album",
+        title = "Create an album",
+        description = "Creates a Lumora album (it groups photos without moving files) and optionally adds photos to it. " +
+            "Easy to undo: remove_from_album, or delete the album in Lumora.",
+        inputSchema = schema {
+            string("name", "Album name", required = true)
+            string("ids_csv", "Photo or video ids to add, separated by commas")
+        },
+        readOnly = false,
+    ) { args ->
+        needMedia()
+        val name = args.optString("name").trim().take(80)
+        require(name.isNotEmpty()) { "name is empty" }
+        val wanted = args.optString("ids_csv").split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        require(wanted.size <= 500) { "At most 500 ids at once" }
+        val (found, missing) = if (wanted.isEmpty()) emptyList<AgentItem>() to emptyList() else resolve(wanted)
+        var albumKey = ""
+        saveLibrary { lib ->
+            val (next, album) = lib.createAlbum(name, found.map { it.id })
+            albumKey = album.key
+            next
+        }
+        ToolResult.json(JSONObject().put("id", albumKey).put("name", name).put("added", found.size)
+            .apply { if (missing.isNotEmpty()) put("notFound", JSONArray(missing)) })
+    }
+
+    private val addToAlbum = AgentTool(
+        name = "add_to_album",
+        title = "Add to an album",
+        description = "Adds photos or videos to a Lumora album (id from list_albums, starting lumora:). Files don't move.",
+        inputSchema = schema {
+            string("album_id", "A Lumora album id from list_albums or create_album", required = true)
+            string("ids_csv", "Photo or video ids, separated by commas", required = true)
+        },
+        readOnly = false,
+    ) { args -> changeAlbum(args, add = true) }
+
+    private val removeFromAlbum = AgentTool(
+        name = "remove_from_album",
+        title = "Remove from an album",
+        description = "Takes photos or videos out of a Lumora album. The photos themselves stay on the phone.",
+        inputSchema = schema {
+            string("album_id", "A Lumora album id from list_albums", required = true)
+            string("ids_csv", "Photo or video ids, separated by commas", required = true)
+        },
+        readOnly = false,
+    ) { args -> changeAlbum(args, add = false) }
+
+    private fun changeAlbum(args: JSONObject, add: Boolean): ToolResult {
+        needMedia()
+        val albumId = args.optString("album_id").trim()
+        val wanted = args.optString("ids_csv").split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        require(wanted.isNotEmpty()) { "ids_csv is empty" }
+        require(wanted.size <= 500) { "At most 500 ids at once" }
+        val library = AgentMedia.library(this)
+        val album = library.albums.firstOrNull { it.key == albumId }
+            ?: return ToolResult.error(
+                if (albumId.startsWith("device:")) "Phone albums are folders; Lumora's tools only add to Lumora albums. Use create_album."
+                else "No Lumora album with id $albumId",
+            )
+        val (found, missing) = resolve(wanted)
+        val keys = found.map { it.id }
+        saveLibrary { lib -> if (add) lib.addTo(album.id, keys) else lib.removeFrom(album.id, keys) }
+        return ToolResult.json(JSONObject().put("album", album.name).put(if (add) "added" else "removed", keys.size)
+            .apply { if (missing.isNotEmpty()) put("notFound", JSONArray(missing)) })
+    }
+
+    // ------------------------------------------------------------------------------------------ Actions
+
+    private val moveToTrash = AgentTool(
+        name = "move_to_trash",
+        title = "Move to Trash",
+        description = "Moves photos or videos to Android's Trash, where they stay 30 days and restore_from_trash can bring " +
+            "them back. Get the user's OK in chat first. Android may show its own confirmation on the phone.",
+        inputSchema = schema { string("ids_csv", "Photo or video ids, separated by commas (at most 200)", required = true) },
+        readOnly = false,
+    ) { args ->
+        needMedia()
+        val wanted = args.optString("ids_csv").split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        require(wanted.isNotEmpty()) { "ids_csv is empty" }
+        require(wanted.size <= 200) { "At most 200 ids at once" }
+        val (found, missing) = resolve(wanted)
+        if (found.isEmpty()) return@AgentTool ToolResult.error("None of those ids are photos Lumora can see.")
+        outcome(AgentActions.trash(this, found)) { if (missing.isNotEmpty()) put("notFound", JSONArray(missing)) }
+    }
+
+    private val restoreFromTrash = AgentTool(
+        name = "restore_from_trash",
+        title = "Restore from Trash",
+        description = "Takes items out of Android's Trash, by the trash ids list_trash gives.",
+        inputSchema = schema { string("trash_ids_csv", "Trash ids from list_trash, separated by commas", required = true) },
+        readOnly = false,
+    ) { args ->
+        val uris = args.optString("trash_ids_csv").split(',').map { it.trim() }.filter { it.startsWith("content://") }
+            .distinct().map { Uri.parse(it) }
+        require(uris.isNotEmpty()) { "No trash ids given" }
+        outcome(AgentActions.restore(this, uris))
+    }
+
+    private val setFavourite = AgentTool(
+        name = "set_favourite",
+        title = "Mark as favourite",
+        description = "Marks photos or videos as favourites (or takes the mark off). Easy to undo.",
+        inputSchema = schema {
+            string("ids_csv", "Photo or video ids, separated by commas", required = true)
+            boolean("favourite", "true to mark (default), false to unmark")
+        },
+        readOnly = false,
+    ) { args ->
+        needMedia()
+        val wanted = args.optString("ids_csv").split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        require(wanted.isNotEmpty()) { "ids_csv is empty" }
+        require(wanted.size <= 200) { "At most 200 ids at once" }
+        val (found, missing) = resolve(wanted)
+        if (found.isEmpty()) return@AgentTool ToolResult.error("None of those ids are photos Lumora can see.")
+        outcome(AgentActions.favourite(this, found, args.optBoolean("favourite", true))) {
+            if (missing.isNotEmpty()) put("notFound", JSONArray(missing))
+        }
+    }
+
+    private val setWallpaper = AgentTool(
+        name = "set_wallpaper",
+        title = "Set as wallpaper",
+        description = "Sets a photo as the home screen, lock screen or both wallpaper. The old wallpaper isn't kept, so " +
+            "get the user's OK in chat first. Only works when the user allowed it in Lumora's Settings > AI agents.",
+        inputSchema = schema {
+            string("id", "Photo id", required = true)
+            string("where", "home, lock or both (default both)")
+        },
+        readOnly = false,
+    ) { args ->
+        needMedia()
+        val id = args.optString("id").trim()
+        val item = resolve(listOf(id)).first.firstOrNull() ?: return@AgentTool ToolResult.error("No photo with id $id")
+        outcome(AgentActions.setWallpaper(this, item, args.optString("where").ifBlank { "both" }))
+    }
+
+    private val shareToWhatsApp = AgentTool(
+        name = "share_to_whatsapp",
+        title = "Share to WhatsApp",
+        description = "Gets up to 10 photos ready to send in WhatsApp, to a number (from Contacts' search_contacts) or a " +
+            "chat the user picks, with an optional caption. Puts a notification on the phone; nothing is sent until the " +
+            "user taps it and then Send in WhatsApp. Get the user's OK in chat first.",
+        inputSchema = schema {
+            string("ids_csv", "Photo or video ids, separated by commas (at most 10)", required = true)
+            string("number", "Phone number to send to; leave out to let the user pick the chat")
+            string("caption", "Text to go with the photos")
+        },
+        readOnly = false,
+    ) { args ->
+        needMedia()
+        val wanted = args.optString("ids_csv").split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        require(wanted.isNotEmpty()) { "ids_csv is empty" }
+        require(wanted.size <= 10) { "At most 10 at once" }
+        val (found, missing) = resolve(wanted)
+        if (found.isEmpty()) return@AgentTool ToolResult.error("None of those ids are photos Lumora can see.")
+        outcome(AgentActions.shareToWhatsApp(this, found, args.optString("number").trim().ifEmpty { null },
+            args.optString("caption").trim().take(1000).ifEmpty { null })) {
+            if (missing.isNotEmpty()) put("notFound", JSONArray(missing))
+        }
+    }
+
+    private val shareToMemoryBook = AgentTool(
+        name = "share_to_memorybook",
+        title = "Share to MemoryBook",
+        description = "Gets up to 30 photos ready to add to MemoryBook: puts a notification on the phone that opens the " +
+            "share sheet, where the user picks MemoryBook and then the album. Get the user's OK in chat first.",
+        inputSchema = schema { string("ids_csv", "Photo ids, separated by commas (at most 30)", required = true) },
+        readOnly = false,
+    ) { args ->
+        needMedia()
+        val wanted = args.optString("ids_csv").split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        require(wanted.isNotEmpty()) { "ids_csv is empty" }
+        require(wanted.size <= 30) { "At most 30 at once" }
+        val (found, missing) = resolve(wanted)
+        val photos = found.filter { !it.isVideo }
+        if (photos.isEmpty()) return@AgentTool ToolResult.error("None of those ids are photos Lumora can see.")
+        outcome(AgentActions.shareToMemoryBook(this, photos)) {
+            if (missing.isNotEmpty()) put("notFound", JSONArray(missing))
+            if (photos.size < found.size) put("videosLeftOut", found.size - photos.size)
+        }
+    }
+}
