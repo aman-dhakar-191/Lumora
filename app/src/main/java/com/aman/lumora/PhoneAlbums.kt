@@ -38,7 +38,7 @@ object PhoneAlbums {
     fun newAlbumTarget(name: String): Target? {
         val clean = name.replace(Regex("[\\\\/:*?\"<>|]"), " ").replace(Regex("\\s+"), " ").trim().trimStart('.').take(80).trim()
         if (clean.isBlank()) return null
-        return Target(clean, "${Environment.DIRECTORY_PICTURES}/$clean")
+        return Target(clean, "Pictures/$clean")
     }
 
     /** Move needs Android 11's write request, which asks the owner once for every photo. */
@@ -89,11 +89,14 @@ object PhoneAlbums {
         val verb = if (move) "Moved" else "Copied"
         val parts = mutableListOf<String>()
         if (result.done > 0) parts += "$verb ${result.done} to ${target.name}."
-        if (result.copiedInstead > 0) parts += "${result.copiedInstead} were copied instead, because Lumora can't move them from where they are."
-        if (result.skipped > 0) parts += "${result.skipped} were already in ${target.name}."
-        if (result.failedKeys.isNotEmpty()) parts += "${result.failedKeys.size} couldn't be ${if (move) "moved" else "copied"} and are still selected."
+        if (result.copiedInstead > 0) parts += "${were(result.copiedInstead)} copied instead, because Lumora can't move them from where they are."
+        if (result.skipped > 0) parts += "${were(result.skipped)} already in ${target.name}."
+        if (result.failedKeys.isNotEmpty()) parts += "${result.failedKeys.size} couldn't be ${if (move) "moved" else "copied"}. " +
+            "${if (result.failedKeys.size == 1) "It's" else "They're"} still selected."
         return parts.joinToString(" ").ifBlank { "Nothing was added to ${target.name}." }
     }
+
+    private fun were(n: Int) = if (n == 1) "1 was" else "$n were"
 
     private enum class Outcome { Done, Failed, NeedsAllFiles }
 
