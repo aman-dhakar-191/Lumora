@@ -180,6 +180,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     // Phone albums are folders: Copy (the default) leaves the originals where they are.
     var phoneAlbumMove by remember { mutableStateOf(false) }
     var pendingPhoneTransfer by remember { mutableStateOf<Pair<List<GalleryPhoto>, PhoneAlbums.Target>?>(null) }
+    var pendingHiddenRemoval by remember { mutableStateOf<Pair<PhoneAlbums.Result, PhoneAlbums.Target>?>(null) }
     var transferProgress by remember { mutableStateOf<String?>(null) }
     var transferFraction by remember { mutableFloatStateOf(0f) }
     var allFilesNeededFor by remember { mutableStateOf<String?>(null) }
@@ -387,6 +388,16 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         } else lumoraOnlyPicker.launch(LumoraOnlyFolders.initialUri(album.folderPath))
     }
 
+    // After a move into a hidden album, Android asks once before removing the originals.
+    val hiddenRemoveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { outcome ->
+        val (result, target) = pendingHiddenRemoval ?: return@rememberLauncherForActivityResult
+        pendingHiddenRemoval = null
+        if (outcome.resultCode == Activity.RESULT_OK) toast(PhoneAlbums.summary(result, target, move = true))
+        else toast(PhoneAlbums.summary(result.copy(done = result.done - result.removeAfter.size,
+            copiedInstead = result.copiedInstead + result.removeAfter.size), target, move = true) +
+            " Android kept the originals because removing them wasn't allowed.")
+        scope.launch { refresh() }
+    }
     fun transferToPhoneAlbum(items: List<GalleryPhoto>, target: PhoneAlbums.Target, move: Boolean) {
         showAddToAlbum = false
         scope.launch {
@@ -402,8 +413,20 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             transferProgress = null
             // Whatever couldn't be added stays selected, so it can be tried again.
             selected.clear(); selected.addAll(result.failedKeys)
-            toast(PhoneAlbums.summary(result, target, move))
             if (result.needsAllFiles > 0) allFilesNeededFor = target.name
+            // A move into a hidden album copies first; Android asks once before the originals go.
+            val removeRequest = if (move && result.removeAfter.isNotEmpty() && Build.VERSION.SDK_INT >= 30) runCatching {
+                android.provider.MediaStore.createDeleteRequest(context.contentResolver, result.removeAfter)
+            }.getOrNull() else null
+            if (removeRequest != null) {
+                pendingHiddenRemoval = result to target
+                hiddenRemoveLauncher.launch(IntentSenderRequest.Builder(removeRequest.intentSender).build())
+            } else {
+                val shown = if (move && result.removeAfter.isNotEmpty())
+                    result.copy(done = result.done - result.removeAfter.size, copiedInstead = result.copiedInstead + result.removeAfter.size)
+                else result
+                toast(PhoneAlbums.summary(shown, target, move))
+            }
             refresh()
         }
     }
@@ -424,13 +447,13 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         val items = selected.mapNotNull { photoByKey[it] }
         if (items.isEmpty()) { showAddToAlbum = false; return }
         val move = phoneAlbumMove && PhoneAlbums.canMove
-        if (PhoneAlbums.needsLegacyWritePermission(context)) {
+        if (target.hiddenTreeUri == null && PhoneAlbums.needsLegacyWritePermission(context)) {
             pendingPhoneTransfer = items to target
             showAddToAlbum = false
             legacyWriteLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             return
         }
-        if (move && Build.VERSION.SDK_INT >= 30) {
+        if (move && Build.VERSION.SDK_INT >= 30 && target.hiddenTreeUri == null) {
             val uris = PhoneAlbums.movableUris(items, target)
             val request = if (uris.isEmpty()) null else runCatching {
                 android.provider.MediaStore.createWriteRequest(context.contentResolver, uris)
@@ -742,8 +765,9 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
 
     viewer?.let { (list, key) -> PhotoViewer(list, key, dragToCloseDirection = photoDismissDirection, locator = thumbnailLocator, animate = motion.photos, onClose = { viewer = null }) }
 
-    // Add to album opens full screen. It lists Lumora's albums and the phone's own albums;
-    // hidden albums and Private Space albums are never listed here.
+    // Add to album opens full screen. Pinned albums come first, then Lumora's albums, then the
+    // phone's albums, hidden ones included (as the Albums tab shows them). Private Space albums
+    // are never listed here.
     AnimatedVisibility(
         visible = showAddToAlbum,
         enter = if (!motion.screens) EnterTransition.None else slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it / 8 } + fadeIn(tween(220)),
@@ -751,10 +775,9 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     ) {
         AddToAlbumScreen(
             count = addToAlbumCount,
-            lumoraAlbums = visibleLumoraAlbums,
-            phoneAlbums = visibleDeviceAlbums.filter {
-                it.kind == AlbumSummary.Kind.Device && it.key.startsWith("device:") && it.relativePath.isNotBlank()
-            },
+            pinnedAlbums = (visibleLumoraAlbums + visibleDeviceAlbums).filter { it.key in pinned && pickerCanAdd(it, lib) },
+            lumoraAlbums = visibleLumoraAlbums.filter { it.key !in pinned },
+            phoneAlbums = visibleDeviceAlbums.filter { it.key !in pinned && pickerCanAdd(it, lib) },
             canMove = PhoneAlbums.canMove,
             move = phoneAlbumMove,
             onMoveChange = { phoneAlbumMove = it },
@@ -768,7 +791,9 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 selected.clear()
                 toast("Added $count to ${album.name}")
             },
-            onPickPhone = { album -> startPhoneTransfer(PhoneAlbums.target(album)) }
+            onPickPhone = { album ->
+                startPhoneTransfer(PhoneAlbums.target(album, lib.lumoraOnly.firstOrNull { it.key == album.key }?.treeUri))
+            }
         )
     }
 
@@ -1083,6 +1108,7 @@ private fun SelectionActions(inLumoraAlbum: Boolean, onMoveToPrivate: (() -> Uni
 @Composable
 private fun AddToAlbumScreen(
     count: Int,
+    pinnedAlbums: List<AlbumSummary>,
     lumoraAlbums: List<AlbumSummary>,
     phoneAlbums: List<AlbumSummary>,
     canMove: Boolean,
@@ -1097,13 +1123,14 @@ private fun AddToAlbumScreen(
     BackHandler(onBack = onClose)
     var searchOpen by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
+    val shownPinned = pinnedAlbums.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
     val shownLumora = lumoraAlbums.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
     val shownPhone = phoneAlbums.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
     // Blocks touches from reaching the gallery underneath.
     Box(Modifier.fillMaxSize().background(LumoraColors.Background)
         .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
-        Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.Rounded.ArrowBack, "Back", tint = LumoraColors.TextPrimary) }
                 Column(Modifier.weight(1f)) {
@@ -1129,36 +1156,50 @@ private fun AddToAlbumScreen(
                         focusedContainerColor = LumoraColors.Surface, unfocusedContainerColor = LumoraColors.Surface)
                 )
             }
+            if (canMove) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Phone albums:", color = LumoraColors.TextSecondary, fontSize = 13.sp)
+                    FilterChip(selected = !move, onClick = { onMoveChange(false) }, label = { Text("Copy") },
+                        leadingIcon = if (!move) ({ Icon(Icons.Rounded.Check, null, Modifier.size(16.dp)) }) else null)
+                    FilterChip(selected = move, onClick = { onMoveChange(true) }, label = { Text("Move") },
+                        leadingIcon = if (move) ({ Icon(Icons.Rounded.Check, null, Modifier.size(16.dp)) }) else null)
+                }
+            }
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 104.dp),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (shownPinned.isNotEmpty()) {
+                    item(key = "pinned-header", span = { GridItemSpan(maxLineSpan) }) {
+                        PickerSectionHeader("Pinned", "Your pinned albums, in the same order as the Albums tab.")
+                    }
+                    items(shownPinned, key = { "pinned:" + it.key }) { album ->
+                        PickerAlbumTile(album, pinned = true) {
+                            if (album.kind == AlbumSummary.Kind.Lumora) onPickLumora(album) else onPickPhone(album)
+                        }
+                    }
+                }
                 item(key = "lumora-header", span = { GridItemSpan(maxLineSpan) }) {
-                    PickerSectionHeader("Lumora albums", "Adds them to the album. The photos stay where they are on your phone.")
+                    Box(Modifier.padding(top = if (shownPinned.isNotEmpty()) 10.dp else 0.dp)) {
+                        PickerSectionHeader("Lumora albums", "Adds them to the album. The photos stay where they are on your phone.")
+                    }
                 }
                 if (search.isBlank()) item(key = "new-lumora") { PickerNewTile("New album", "In Lumora", Icons.Rounded.Add, onNewLumoraAlbum) }
                 items(shownLumora, key = { it.key }) { album -> PickerAlbumTile(album) { onPickLumora(album) } }
                 item(key = "phone-header", span = { GridItemSpan(maxLineSpan) }) {
-                    Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.padding(top = 10.dp)) {
                         PickerSectionHeader("Phone albums",
-                            if (move) "Moves the files into that folder on your phone. Other apps see them there too."
+                            if (move) "Moves the files into that folder on your phone. Hidden albums stay hidden from other apps."
                             else "Saves a copy in that folder on your phone. The originals stay where they are.")
-                        if (canMove) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(selected = !move, onClick = { onMoveChange(false) }, label = { Text("Copy") },
-                                    leadingIcon = if (!move) ({ Icon(Icons.Rounded.Check, null, Modifier.size(16.dp)) }) else null)
-                                FilterChip(selected = move, onClick = { onMoveChange(true) }, label = { Text("Move") },
-                                    leadingIcon = if (move) ({ Icon(Icons.Rounded.Check, null, Modifier.size(16.dp)) }) else null)
-                            }
-                        }
                     }
                 }
                 if (search.isBlank()) item(key = "new-phone") { PickerNewTile("New phone album", "In Pictures", Icons.Rounded.CreateNewFolder, onNewPhoneAlbum) }
                 items(shownPhone, key = { it.key }) { album -> PickerAlbumTile(album) { onPickPhone(album) } }
-                if (search.isNotBlank() && shownLumora.isEmpty() && shownPhone.isEmpty()) {
+                if (search.isNotBlank() && shownPinned.isEmpty() && shownLumora.isEmpty() && shownPhone.isEmpty()) {
                     item(key = "no-match", span = { GridItemSpan(maxLineSpan) }) {
                         Text("No albums match \"$search\"", color = LumoraColors.TextSecondary, modifier = Modifier.padding(vertical = 24.dp))
                     }
@@ -1166,6 +1207,13 @@ private fun AddToAlbumScreen(
             }
         }
     }
+}
+
+/** Lumora albums, phone albums with a real folder, and hidden albums Lumora still has access to. */
+private fun pickerCanAdd(album: AlbumSummary, lib: Library): Boolean = when (album.kind) {
+    AlbumSummary.Kind.Lumora -> true
+    AlbumSummary.Kind.Device -> album.key.startsWith("device:") && album.relativePath.isNotBlank()
+    AlbumSummary.Kind.LumoraOnly -> lib.lumoraOnly.any { it.key == album.key }
 }
 
 @Composable
@@ -1177,7 +1225,7 @@ private fun PickerSectionHeader(title: String, subtitle: String) {
 }
 
 @Composable
-private fun PickerAlbumTile(album: AlbumSummary, onClick: () -> Unit) {
+private fun PickerAlbumTile(album: AlbumSummary, pinned: Boolean = false, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface).clickable(onClick = onClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
             val cover = album.photos.firstOrNull()
@@ -1185,9 +1233,16 @@ private fun PickerAlbumTile(album: AlbumSummary, onClick: () -> Unit) {
             else Icon(Icons.Rounded.PhotoAlbum, null, tint = LumoraColors.TextMuted, modifier = Modifier.size(32.dp))
         }
         Column(Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
-            Text(album.name, color = LumoraColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(album.photos.size.let { "$it item${if (it == 1) "" else "s"}" }, color = LumoraColors.TextSecondary, fontSize = 11.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(album.name, color = LumoraColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (pinned) Icon(Icons.Rounded.PushPin, "Pinned", tint = LumoraColors.Accent, modifier = Modifier.padding(start = 3.dp).size(12.dp))
+            }
+            Text(buildString {
+                append(album.photos.size.let { "$it item${if (it == 1) "" else "s"}" })
+                if (album.kind == AlbumSummary.Kind.LumoraOnly) append(" · hidden")
+                if (album.kind == AlbumSummary.Kind.Device && pinned) append(" · phone")
+            }, color = LumoraColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
