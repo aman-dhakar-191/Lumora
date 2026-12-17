@@ -159,7 +159,88 @@ object AgentVideo {
 
     // ------------------------------------------------------------------------------------------ Clip
 
-    class Clip(val bytes: ByteArray, val startMs: Long, val lengthMs: Long, val withSound: Boolean)
+    class Clip(val bytes: ByteArray, val startMs: Long, val lengthMs: Long, val withSound: Boolean, val toTheEnd: Boolean)
+
+    class Audio(val bytes: ByteArray, val startMs: Long, val lengthMs: Long, val toTheEnd: Boolean, val mimeType: String)
+
+    /**
+     * The video's sound track alone, from [fromMs] (to [toMs] if given), copied without re-encoding into an MP4 audio
+     * file (.m4a for AAC), at most [maxBytes]. Null when the video has no sound.
+     */
+    fun audio(context: Context, item: AgentItem, fromMs: Long, toMs: Long?, maxBytes: Int): Audio? {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(context, item.uri, null)
+            val track = (0 until extractor.trackCount).firstOrNull {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")
+            } ?: return null
+            val format = extractor.getTrackFormat(track)
+            val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+            require(mime == MediaFormat.MIMETYPE_AUDIO_AAC || mime == MediaFormat.MIMETYPE_AUDIO_AMR_NB ||
+                mime == MediaFormat.MIMETYPE_AUDIO_AMR_WB || (Build.VERSION.SDK_INT >= 29 && mime == MediaFormat.MIMETYPE_AUDIO_OPUS)) {
+                "This video's sound is $mime, which Lumora can't copy into an audio file without converting it."
+            }
+            val budget = maxBytes - 8_000 - maxBytes / 50
+            val buffer = ByteBuffer.allocate(maxInput(format))
+            extractor.selectTrack(track)
+            extractor.seekTo(fromMs * 1000, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            val samples = ArrayList<Sample>()
+            var used = 0L
+            var startUs = -1L
+            var endUs = 0L
+            var reachedEnd = false
+            val stopUs = toMs?.let { it * 1000 }
+            while (true) {
+                buffer.clear()
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) {
+                    reachedEnd = true
+                    break
+                }
+                val t = extractor.sampleTime
+                if (t < fromMs * 1000 - 50_000) {
+                    extractor.advance()
+                    continue
+                }
+                if (startUs < 0) startUs = t
+                if ((stopUs != null && t >= stopUs) || used + size > budget) {
+                    endUs = t
+                    break
+                }
+                val data = ByteArray(size)
+                buffer.position(0)
+                buffer.limit(size)
+                buffer.get(data, 0, size)
+                samples += Sample(data, t, extractor.sampleFlags)
+                used += size
+                endUs = t
+                extractor.advance()
+            }
+            if (samples.isEmpty()) return null
+            if (endUs <= samples.last().timeUs) endUs = samples.last().timeUs + 23_000
+            val out = File.createTempFile("agent-audio", ".m4a", context.cacheDir)
+            try {
+                val muxer = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                try {
+                    val at = muxer.addTrack(format)
+                    muxer.start()
+                    val info = MediaCodec.BufferInfo()
+                    for (s in samples) {
+                        info.set(0, s.data.size, (s.timeUs - startUs).coerceAtLeast(0), MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                        muxer.writeSampleData(at, ByteBuffer.wrap(s.data), info)
+                    }
+                    muxer.stop()
+                } finally {
+                    try { muxer.release() } catch (_: Exception) {}
+                }
+                return Audio(out.readBytes(), startUs / 1000, (endUs - startUs) / 1000, reachedEnd, "audio/mp4")
+            } finally {
+                out.delete()
+            }
+        } finally {
+            extractor.release()
+        }
+    }
 
     private class Sample(val data: ByteArray, val timeUs: Long, val flags: Int)
 
@@ -167,17 +248,17 @@ object AgentVideo {
      * A piece of [item]'s file that fits in [maxBytes]: samples copied as they are (no re-encoding) from the key frame
      * at or before [fromMs], into a new MP4. With [sound], the audio of the same span is included.
      */
-    fun clip(context: Context, item: AgentItem, fromMs: Long, sound: Boolean, maxBytes: Int): Clip {
-        var budget = maxBytes - 8_000 // room for the MP4's own boxes
+    fun clip(context: Context, item: AgentItem, fromMs: Long, toMs: Long?, sound: Boolean, maxBytes: Int): Clip {
+        var budget = maxBytes - 8_000 - maxBytes / 100 // room for the MP4's own boxes
         repeat(3) {
-            val c = clipOnce(context, item, fromMs, sound, budget)
+            val c = clipOnce(context, item, fromMs, toMs, sound, budget)
             if (c.bytes.size <= maxBytes) return c
             budget = (budget * 0.8).toInt()
         }
         throw IllegalStateException("Lumora couldn't make a piece of this video small enough.")
     }
 
-    private fun clipOnce(context: Context, item: AgentItem, fromMs: Long, sound: Boolean, budget: Int): Clip {
+    private fun clipOnce(context: Context, item: AgentItem, fromMs: Long, toMs: Long?, sound: Boolean, budget: Int): Clip {
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(context, item.uri, null)
@@ -203,12 +284,21 @@ object AgentVideo {
             var used = 0L
             var startUs = -1L
             var endUs = 0L
+            var reachedEnd = false
+            val stopUs = toMs?.let { it * 1000 }
             while (true) {
                 buffer.clear()
                 val size = extractor.readSampleData(buffer, 0)
-                if (size < 0) break
+                if (size < 0) {
+                    reachedEnd = true
+                    break
+                }
                 val t = extractor.sampleTime
                 if (startUs < 0) startUs = t
+                if (stopUs != null && t >= stopUs && video.isNotEmpty()) {
+                    endUs = t
+                    break
+                }
                 val audioShare = audioBytesPerSec * (t - startUs) / 1_000_000
                 if (used + size + audioShare > budget) {
                     endUs = t
@@ -279,7 +369,7 @@ object AgentVideo {
                 } finally {
                     try { muxer.release() } catch (_: Exception) {}
                 }
-                return Clip(out.readBytes(), startUs / 1000, (endUs - startUs) / 1000, audio.isNotEmpty())
+                return Clip(out.readBytes(), startUs / 1000, (endUs - startUs) / 1000, audio.isNotEmpty(), reachedEnd)
             } finally {
                 out.delete()
             }

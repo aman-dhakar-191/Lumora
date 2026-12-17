@@ -9,6 +9,7 @@ import com.aman.lumora.memorybook.MemoryBook
 import com.aman.lumora.memorybook.MemoryBookUploads
 import io.github.amandhakar.agenttools.AgentTool
 import io.github.amandhakar.agenttools.AgentToolService
+import io.github.amandhakar.agenttools.AgentTools
 import io.github.amandhakar.agenttools.ToolResult
 import io.github.amandhakar.agenttools.schema
 import org.json.JSONArray
@@ -32,7 +33,9 @@ class LumoraAgentTools : AgentToolService() {
     override fun instructions(): String =
         "Lumora is the user's photo gallery. Ids look like ms:123 (photo) or ms:video:123 (video). Start with " +
             "find_photos or list_albums, then preview_photos to look at a few. For what happens in a video, use " +
-            "video_frames (frames with their times on one picture) and video_transcript (the words spoken). Private and hidden albums are never " +
+            "video_frames (frames with their times on one picture) and video_transcript (the words spoken). If you can open " +
+            "files (for example with ffmpeg or Whisper in a sandbox), video_clip sends the video file itself and video_audio " +
+            "just its sound, up to 10 MB each. Private and hidden albums are never " +
             "visible here, so never guess about them. Searching by place or by words in photos only covers photos Lumora " +
             "has already checked; results say how many, and index_photos checks more. photo_location gives a \"lat,lng\" " +
             "that Pinpoint's start_navigation takes as place_id. share_to_whatsapp takes a number from Contacts' " +
@@ -40,7 +43,7 @@ class LumoraAgentTools : AgentToolService() {
             "share_to_memorybook (name the MemoryBook album): the phone doesn't ask again for them, except that Android may ask to confirm Trash."
 
     override fun tools(): List<AgentTool> = listOf(
-        findPhotos, listAlbums, photoDetails, previewPhotos, videoFrames, videoClip, videoTranscript, onThisDay, photoLocation, findClutter, listTrash,
+        findPhotos, listAlbums, photoDetails, previewPhotos, videoFrames, videoClip, videoAudio, videoTranscript, onThisDay, photoLocation, findClutter, listTrash,
         indexPhotos, createAlbum, addToAlbum, removeFromAlbum, moveToTrash, restoreFromTrash, setFavourite,
         setWallpaper, shareToWhatsApp, listMemoryBookAlbums, shareToMemoryBook,
     )
@@ -399,30 +402,85 @@ class LumoraAgentTools : AgentToolService() {
 
     private val videoClip = AgentTool(
         name = "video_clip",
-        title = "Get a short piece of a video",
-        description = "Sends a short piece of the video file itself (an MP4 of at most about 280 KB, copied without " +
-            "re-encoding, so often only 1 to 3 seconds of a phone video, longer for small WhatsApp videos), as an embedded " +
-            "resource. Only useful if you can watch video files; most models can't, so prefer video_frames.",
+        title = "Get a video file",
+        description = "Sends the video file itself as an MP4 (an embedded resource), copied without re-encoding and without " +
+            "its location data. Through Agent Bridge 0.14.0 or later it can be up to 10 MB, often a whole phone video of " +
+            "30 to 60 seconds; older agent apps get at most about 280 KB. Use it when you can open video files (for example " +
+            "with ffmpeg in a sandbox); otherwise use video_frames. If the answer says the file stops before the end " +
+            "(\"toTheEnd\": false), ask again from where it stopped. For speech, video_audio is far smaller.",
         inputSchema = schema {
             string("id", "A video id from find_photos (like ms:video:123)", required = true)
-            integer("from_seconds", "Where to start (default 0); the piece starts at the key frame at or before it", min = 0)
+            integer("from_seconds", "Where to start (default 0); the file starts at the key frame at or before it", min = 0)
+            integer("to_seconds", "Where to stop (default the end, or as far as fits)", min = 1)
             boolean("sound", "Include the sound (default true)")
         },
     ) { args ->
         needMedia()
         val item = video(args)
-        val clip = AgentVideo.clip(
-            this, item, seconds(args, "from_seconds") ?: 0L, args.optBoolean("sound", true),
-            maxBytes = ToolResult.MAX_IMAGE_BYTES - 20_000,
-        )
+        val from = seconds(args, "from_seconds") ?: 0L
+        val to = seconds(args, "to_seconds")
+        if (to != null) require(to > from) { "to_seconds must be after from_seconds" }
+        val limit = AgentTools.resultLimitBytes() - 20_000
+        val clip = AgentVideo.clip(this, item, from, to, args.optBoolean("sound", true), maxBytes = limit)
+        val stoppedAt = clip.startMs + clip.lengthMs
         ToolResult.withFiles(JSONObject()
             .put("video", itemJson(item))
             .put("from", AgentVideo.clock(clip.startMs, true))
+            .put("to", AgentVideo.clock(stoppedAt, true))
             .put("seconds", Math.round(clip.lengthMs / 100.0) / 10.0)
             .put("bytes", clip.bytes.size)
             .put("sound", clip.withSound)
-            .put("mimeType", "video/mp4"),
-            listOf(ToolResult.File(clip.bytes, "video/mp4", "lumora://video/${item.id}/clip?from=${clip.startMs}")))
+            .put("toTheEnd", clip.toTheEnd)
+            .put("mimeType", "video/mp4")
+            .apply {
+                if (!clip.toTheEnd && (to == null || stoppedAt < to - 500)) {
+                    put("next", "The file stops at ${AgentVideo.clock(stoppedAt, true)} to stay under ${limit / 1000} KB. " +
+                        "Call again with from_seconds ${stoppedAt / 1000} for the rest.")
+                }
+            },
+            listOf(ToolResult.File(clip.bytes, "video/mp4", "lumora://video/${item.id}/clip?from=${clip.startMs}")),
+            maxBytes = AgentTools.resultLimitBytes())
+    }
+
+    private val videoAudio = AgentTool(
+        name = "video_audio",
+        title = "Get a video's sound",
+        description = "Sends just the sound track of a video as an audio file (usually AAC in an .m4a, copied without " +
+            "re-encoding, about 1 MB a minute), as an embedded resource. Use it to transcribe speech yourself, for " +
+            "example with Whisper. Through Agent Bridge 0.14.0 or later it can be up to 10 MB (several minutes); older " +
+            "agent apps get at most about 280 KB. If \"toTheEnd\" is false, ask again from where it stopped.",
+        inputSchema = schema {
+            string("id", "A video id from find_photos (like ms:video:123)", required = true)
+            integer("from_seconds", "Where to start (default 0)", min = 0)
+            integer("to_seconds", "Where to stop (default the end, or as far as fits)", min = 1)
+        },
+    ) { args ->
+        needMedia()
+        val item = video(args)
+        val from = seconds(args, "from_seconds") ?: 0L
+        val to = seconds(args, "to_seconds")
+        if (to != null) require(to > from) { "to_seconds must be after from_seconds" }
+        val limit = AgentTools.resultLimitBytes() - 20_000
+        val audio = AgentVideo.audio(this, item, from, to, maxBytes = limit)
+            ?: return@AgentTool ToolResult.json(JSONObject().put("video", itemJson(item)).put("sound", false)
+                .put("note", "This video has no sound track (or none after that point)."))
+        val stoppedAt = audio.startMs + audio.lengthMs
+        ToolResult.withFiles(JSONObject()
+            .put("video", itemJson(item))
+            .put("from", AgentVideo.clock(audio.startMs, true))
+            .put("to", AgentVideo.clock(stoppedAt, true))
+            .put("seconds", Math.round(audio.lengthMs / 100.0) / 10.0)
+            .put("bytes", audio.bytes.size)
+            .put("toTheEnd", audio.toTheEnd)
+            .put("mimeType", audio.mimeType)
+            .apply {
+                if (!audio.toTheEnd && (to == null || stoppedAt < to - 500)) {
+                    put("next", "The file stops at ${AgentVideo.clock(stoppedAt, true)} to stay under ${limit / 1000} KB. " +
+                        "Call again with from_seconds ${stoppedAt / 1000} for the rest.")
+                }
+            },
+            listOf(ToolResult.File(audio.bytes, audio.mimeType, "lumora://video/${item.id}/audio.m4a?from=${audio.startMs}")),
+            maxBytes = AgentTools.resultLimitBytes())
     }
 
     private val videoTranscript = AgentTool(
