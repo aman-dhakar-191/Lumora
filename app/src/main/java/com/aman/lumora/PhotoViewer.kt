@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.RestoreFromTrash
@@ -202,6 +203,8 @@ fun <T> MediaViewer(
     locator: ThumbnailLocator? = null,
     animate: Boolean = true,
     onShare: ((T) -> Unit)? = null,
+    onMemoryBook: ((T) -> Unit)? = null,
+    canMemoryBook: (T) -> Boolean = { true },
     onMoveOut: ((T) -> Unit)? = null,
     onRestore: ((T) -> Unit)? = null,
     onDelete: ((T) -> Unit)? = null,
@@ -477,6 +480,10 @@ fun <T> MediaViewer(
                 if (onShare != null) IconButton(onClick = { onShare(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]) }) {
                     Icon(Icons.Rounded.Share, contentDescription = "Share photo", tint = Color.White)
                 }
+                if (onMemoryBook != null && canMemoryBook(items[pagerState.currentPage.coerceAtMost(items.lastIndex)])) IconButton(
+                    onClick = { onMemoryBook(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]) }) {
+                    Icon(Icons.Rounded.AutoStories, contentDescription = "Add to MemoryBook", tint = Color.White)
+                }
                 if (onMoveOut != null) IconButton(onClick = { onMoveOut(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]) }) {
                     Icon(Icons.Rounded.LockOpen, contentDescription = "Move out of Private Space", tint = Color.White)
                 }
@@ -535,6 +542,14 @@ fun PhotoViewer(
         },
         dragToCloseDirection = dragToCloseDirection, locator = locator, animate = animate,
         onRestore = onRestore, onDelete = onDelete, deleteForever = deleteForever,
+        onMemoryBook = if (!canShare) null else ({ photo ->
+            context.startActivity(Intent(Intent.ACTION_SEND).setClassName(context,
+                "com.aman.lumora.memorybook.MemoryBookShareActivity")
+                .setType(photo.mimeType).putExtra(Intent.EXTRA_STREAM, photo.uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        }),
+        // Only gallery photos: Private Space (file) and hidden albums (folder access) never go to MemoryBook.
+        canMemoryBook = { it.uri.authority == "media" && !it.isVideo && it.mimeType.startsWith("image/") },
         onShare = if (!canShare) null else ({ photo ->
             val share = Intent(Intent.ACTION_SEND).apply {
                         type = photo.mimeType
