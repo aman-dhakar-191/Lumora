@@ -7,9 +7,11 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.core.content.ContextCompat
+import androidx.documentfile.provider.DocumentFile
 import java.io.File
 
 /**
@@ -18,8 +20,12 @@ import java.io.File
  * the media library, so it stays the same item and Lumora albums keep it.
  */
 object PhoneAlbums {
-    /** A folder to add to: [relativePath] keeps Android's case, e.g. `Pictures/Trips`. */
-    data class Target(val name: String, val relativePath: String, val volume: String = "")
+    /**
+     * A folder to add to: [relativePath] keeps Android's case, e.g. `Pictures/Trips`. A hidden
+     * (Lumora-only) album also has [hiddenTreeUri], the folder access Lumora already holds, so
+     * Lumora writes there directly and never asks Android to list the new files.
+     */
+    data class Target(val name: String, val relativePath: String, val volume: String = "", val hiddenTreeUri: String? = null)
 
     data class Result(
         val done: Int = 0,
@@ -29,10 +35,13 @@ object PhoneAlbums {
         /** Failed only because Android needs All files access to write into that folder. */
         val needsAllFiles: Int = 0,
         /** Asked to move, but they could only be copied (for example items another app shared). */
-        val copiedInstead: Int = 0
+        val copiedInstead: Int = 0,
+        /** Moved into a hidden album: originals Android has to approve removing, once copied. */
+        val removeAfter: List<Uri> = emptyList()
     )
 
-    fun target(album: AlbumSummary) = Target(album.name, album.relativePath.trim('/'), album.volume)
+    fun target(album: AlbumSummary, hiddenTreeUri: String? = null) =
+        Target(album.name, album.relativePath.trim('/'), album.volume, hiddenTreeUri)
 
     /** A new phone album goes in Pictures, where every gallery looks. */
     fun newAlbumTarget(name: String): Target? {
@@ -49,6 +58,7 @@ object PhoneAlbums {
         ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
 
     fun isInFolder(photo: GalleryPhoto, target: Target): Boolean =
+        target.relativePath.isNotBlank() &&
         photo.relativePath.trim('/').equals(target.relativePath.trim('/'), ignoreCase = true) &&
             (target.volume.isBlank() || photo.volume.isBlank() || photo.volume == target.volume)
 
@@ -67,9 +77,23 @@ object PhoneAlbums {
     ): Result {
         var done = 0; var skipped = 0; var needsAllFiles = 0; var copiedInstead = 0
         val failed = mutableListOf<String>()
+        val removeAfter = mutableListOf<Uri>()
+        val hiddenNames = target.hiddenTreeUri?.let { hiddenFolderNames(context, Uri.parse(it)) }
         photos.forEachIndexed { index, photo ->
             onProgress(index, photos.size)
             if (isInFolder(photo, target)) { skipped++; return@forEachIndexed }
+            if (hiddenNames != null) {
+                if (!copyIntoHidden(context, photo, Uri.parse(target.hiddenTreeUri), hiddenNames)) { failed += photo.key; return@forEachIndexed }
+                done++
+                if (move) when {
+                    canMove && isMediaStore(photo.uri) -> removeAfter += photo.uri
+                    photo.uri.scheme == "file" -> if (!File(photo.uri.path.orEmpty()).delete()) copiedInstead++
+                    runCatching { DocumentsContract.isDocumentUri(context, photo.uri) }.getOrDefault(false) ->
+                        if (!runCatching { DocumentsContract.deleteDocument(context.contentResolver, photo.uri) }.getOrDefault(false)) copiedInstead++
+                    else -> copiedInstead++
+                }
+                return@forEachIndexed
+            }
             if (move && canMove && isMediaStore(photo.uri)) {
                 if (moveOne(context, photo, target)) done++ else failed += photo.key
                 return@forEachIndexed
@@ -81,7 +105,7 @@ object PhoneAlbums {
             }
         }
         onProgress(photos.size, photos.size)
-        return Result(done, skipped, failed, needsAllFiles, copiedInstead)
+        return Result(done, skipped, failed, needsAllFiles, copiedInstead, removeAfter)
     }
 
     /** One line for the snackbar. */
@@ -99,6 +123,41 @@ object PhoneAlbums {
     private fun were(n: Int) = if (n == 1) "1 was" else "$n were"
 
     private enum class Outcome { Done, Failed, NeedsAllFiles }
+
+    /** Names already in a hidden folder, so copies never overwrite a photo. */
+    private fun hiddenFolderNames(context: Context, tree: Uri): MutableSet<String> {
+        val names = if (tree.scheme == "file") File(tree.path.orEmpty()).list()?.toList().orEmpty()
+            else runCatching { DocumentFile.fromTreeUri(context, tree)?.listFiles()?.mapNotNull { it.name } }.getOrNull().orEmpty()
+        return names.map { it.lowercase() }.toMutableSet()
+    }
+
+    /** Writes into a hidden album's folder through the access Lumora holds; nothing asks Android to list it. */
+    private fun copyIntoHidden(context: Context, photo: GalleryPhoto, tree: Uri, names: MutableSet<String>): Boolean {
+        val name = candidates(fileName(photo)).first { it.lowercase() !in names }
+        val resolver = context.contentResolver
+        if (tree.scheme == "file") {
+            val dir = File(tree.path ?: return false)
+            if (!dir.isDirectory) return false
+            val out = File(dir, name)
+            return try {
+                val copied = resolver.openInputStream(photo.uri)?.use { input -> out.outputStream().use { input.copyTo(it) }; true } ?: false
+                if (!copied) { out.delete(); return false }
+                if (photo.dateSeconds > 0) out.setLastModified(photo.dateSeconds * 1000)
+                names += name.lowercase()
+                true
+            } catch (_: Exception) { out.delete(); false }
+        }
+        val folder = runCatching { DocumentFile.fromTreeUri(context, tree) }.getOrNull() ?: return false
+        val document = runCatching { folder.createFile(mimeOf(photo, name), name) }.getOrNull() ?: return false
+        return try {
+            val copied = resolver.openInputStream(photo.uri)?.use { input ->
+                resolver.openOutputStream(document.uri, "w")?.use { input.copyTo(it); true }
+            } ?: false
+            if (!copied) { document.delete(); return false }
+            names += (document.name ?: name).lowercase()
+            true
+        } catch (_: Exception) { document.delete(); false }
+    }
 
     private fun copyOne(context: Context, photo: GalleryPhoto, target: Target): Outcome {
         val name = fileName(photo)
