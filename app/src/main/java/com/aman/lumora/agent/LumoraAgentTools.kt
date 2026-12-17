@@ -168,13 +168,13 @@ class LumoraAgentTools : AgentToolService() {
         val albumArg = args.optString("album").trim()
         if (albumArg.isNotEmpty()) {
             val lumoraAlbum = library.albums.firstOrNull { it.key == albumArg || it.name.equals(albumArg, ignoreCase = true) }
-            items = if (lumoraAlbum != null) {
-                val keys = lumoraAlbum.items.toSet()
-                items.filter { it.id in keys }
-            } else {
-                val byKey = items.filter { it.albumKey == albumArg }
-                byKey.ifEmpty { items.filter { it.albumName.equals(albumArg, ignoreCase = true) } }
-            }
+            // A Lumora album and a phone folder can share a name (a "Reelix" album beside the Reelix app's folder),
+            // so take both: otherwise an empty or stale Lumora album hides the folder's videos.
+            val keys = lumoraAlbum?.items?.toSet().orEmpty()
+            val byKey = items.filter { it.albumKey == albumArg }
+            val inFolder = byKey.ifEmpty { items.filter { it.albumName.equals(albumArg, ignoreCase = true) } }
+            val folderIds = inFolder.mapTo(HashSet()) { it.id }
+            items = items.filter { it.id in keys || it.id in folderIds }
         }
         val notes = JSONArray()
         var checked: JSONObject? = null
@@ -350,7 +350,10 @@ class LumoraAgentTools : AgentToolService() {
         val id = args.optString("id").trim()
         require(id.isNotEmpty()) { "id is missing" }
         val (found, _) = resolve(listOf(id))
-        val item = found.firstOrNull() ?: throw IllegalArgumentException("No video with id $id. Use ids from find_photos.")
+        val item = found.firstOrNull() ?: throw IllegalArgumentException(
+            "No video with id $id now. Android gives a file a new id when an app moves or saves it again, and deleted " +
+                "files are gone, so search again with find_photos and use the id it gives.",
+        )
         require(item.isVideo) { "$id is a photo, not a video. Use preview_photos for photos." }
         return item
     }
