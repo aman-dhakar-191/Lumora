@@ -74,9 +74,9 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
     // AI agents (Settings > AI agents, off by default)
-    implementation("aman-dhakar-191:agent-tools-sdk:0.7.0@aar")
+    implementation("aman-dhakar-191:agent-tools-sdk:0.13.0@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     // MemoryBook: Google sign-in on MemoryBook's Firebase project, pages in Firestore

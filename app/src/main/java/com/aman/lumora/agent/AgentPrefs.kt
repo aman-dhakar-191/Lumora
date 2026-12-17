@@ -29,6 +29,14 @@ class AgentPrefs(context: Context) {
         get() = p.getBoolean("places", false)
         set(v) = p.edit().putBoolean("places", v).apply()
 
+    /**
+     * Agents may get a transcript of what is said in a video, made on the phone by Android's on-device speech
+     * recognizer (Android 13+). The sound never leaves the phone.
+     */
+    var transcripts: Boolean
+        get() = p.getBoolean("transcripts", false)
+        set(v) = p.edit().putBoolean("transcripts", v).apply()
+
     /** Agents may change the wallpaper. */
     var wallpaper: Boolean
         get() = p.getBoolean("wallpaper", false)

@@ -56,12 +56,21 @@ private fun AgentSettingsBody() {
     var readText by remember { mutableStateOf(prefs.readText) }
     var places by remember { mutableStateOf(prefs.places) }
     var wallpaper by remember { mutableStateOf(prefs.wallpaper) }
+    var transcripts by remember { mutableStateOf(prefs.transcripts) }
+    val transcriptsOff = remember { if (Build.VERSION.SDK_INT < 33) "Needs Android 13 or newer." else null }
 
     val notifyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (!ok) {
             places = false
             prefs.places = false
+        }
+    }
+
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (!ok) {
+            transcripts = false
+            prefs.transcripts = false
         }
     }
 
@@ -116,6 +125,21 @@ private fun AgentSettingsBody() {
                     }
                 } else {
                     MediaIndex.clearLocations(context)
+                }
+            }
+            Spacer8()
+            AgentSwitch(
+                "Transcribe videos",
+                transcriptsOff ?: ("Lets agents get the words spoken in a video. Android's on-device speech recognizer " +
+                    "does it on this phone, so the sound isn't sent anywhere. Android asks for the microphone permission " +
+                    "because its recognizer needs it; Lumora never records."),
+                transcripts,
+            ) {
+                if (transcriptsOff != null && it) return@AgentSwitch
+                transcripts = it
+                prefs.transcripts = it
+                if (it && !granted(context, Manifest.permission.RECORD_AUDIO)) {
+                    micLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
             }
             Spacer8()
