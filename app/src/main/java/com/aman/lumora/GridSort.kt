@@ -1,6 +1,7 @@
 package com.aman.lumora
 
 import android.content.Context
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import java.time.Instant
 import java.time.LocalDate
@@ -71,19 +72,20 @@ object GridSortSetting {
     private const val PREFS = "lumora_settings"
     private const val FIELD = "grid_sort_field"
     private const val DESCENDING = "grid_sort_descending"
-    private val state = mutableStateOf<GridSort?>(null)
+    @Volatile private var state: MutableState<GridSort>? = null
 
-    fun current(context: Context): GridSort {
-        state.value?.let { return it }
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val field = prefs.getString(FIELD, null)?.let { name -> SortField.entries.firstOrNull { it.name == name } } ?: SortField.Captured
-        val loaded = GridSort(field, prefs.getBoolean(DESCENDING, field.defaultDescending))
-        state.value = loaded
-        return loaded
+    fun current(context: Context): GridSort = holder(context).value
+
+    private fun holder(context: Context): MutableState<GridSort> = state ?: synchronized(this) {
+        state ?: run {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val field = prefs.getString(FIELD, null)?.let { name -> SortField.entries.firstOrNull { it.name == name } } ?: SortField.Captured
+            mutableStateOf(GridSort(field, prefs.getBoolean(DESCENDING, field.defaultDescending))).also { state = it }
+        }
     }
 
     fun set(context: Context, sort: GridSort) {
-        state.value = sort
+        holder(context).value = sort
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(FIELD, sort.field.name).putBoolean(DESCENDING, sort.descending).apply()
     }
