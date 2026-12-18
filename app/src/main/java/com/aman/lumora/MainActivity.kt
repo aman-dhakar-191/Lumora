@@ -38,6 +38,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -72,6 +73,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
@@ -431,20 +433,26 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     val visibleLumoraAlbums = lumoraAlbums
         .sortedWith(compareByDescending<AlbumSummary> { it.key in pinned }.thenBy { it.name.lowercase() })
     val timeline = photos
+    // Every photo grid follows the one sort choice from the sort menu; photos and videos sort together.
+    val gridSort = GridSortSetting.current(context)
+    val sortedPhotos = remember(photos, gridSort) { gridSort.sort(photos, GridSort.gallery) }
+    val gridRank = remember(sortedPhotos) { HashMap<String, Int>(sortedPhotos.size * 2).also { m -> sortedPhotos.forEachIndexed { i, p -> m[p.key] = i } } }
+    fun inGridOrder(items: List<GalleryPhoto>) = items.sortedBy { gridRank[it.key] ?: Int.MAX_VALUE }
     val homePhotos = when (homeAlbumMode) {
-        "camera" -> timeline.filter { it.albumName.equals("Camera", ignoreCase = true) }
-        "album" -> timeline.filter { it.albumKey == "device:$homeAlbumId" || it.albumKey == homeAlbumId }
-        else -> timeline
+        "camera" -> sortedPhotos.filter { it.albumName.equals("Camera", ignoreCase = true) }
+        "album" -> sortedPhotos.filter { it.albumKey == "device:$homeAlbumId" || it.albumKey == homeAlbumId }
+        else -> sortedPhotos
     }.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
     // Photos tab follows the user's Settings source (All photos, Camera, or one album).
     // Video browsing is intentionally available only from the Albums tab.
     val filteredHomePhotos = homePhotos
-    val albumPhotos = timeline.filterNot { it.isVideo }
-    val albumVideos = timeline.filter { it.isVideo }
+    val albumPhotos = sortedPhotos.filterNot { it.isVideo }
+    val albumVideos = sortedPhotos.filter { it.isVideo }
     val videoCount = homePhotos.count { it.isVideo }
     val imageCount = homePhotos.size - videoCount
     val openAlbum = allAlbums.firstOrNull { it.key == openAlbumKey }
-    val openAlbumPhotos = openAlbum?.photos.orEmpty().filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
+    val openAlbumSorted = remember(openAlbum, gridRank) { inGridOrder(openAlbum?.photos.orEmpty()) }
+    val openAlbumPhotos = openAlbumSorted.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
     val selecting = selected.isNotEmpty()
     val selectionScope = SelectionScope(lumoraAlbumId = openAlbum?.takeIf { it.kind == AlbumSummary.Kind.Lumora }?.key?.removePrefix("lumora:"))
 
@@ -752,7 +760,9 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     onSearchChange = { search = it },
                     onBack = { if (showBin) showBin = false else if (showAlbumVideos) showAlbumVideos = false else if (showAlbumAllPhotos) showAlbumAllPhotos = false else if (mediaFilter != "Home") mediaFilter = "Home" else openAlbumKey = null; search = ""; searchOpen = false },
                     onSettings = { goTo(Tab.Settings) },
-                    onCloseSettings = { tab = lastTab }
+                    onCloseSettings = { tab = lastTab },
+                    sort = if (hasAccess && tab != Tab.Settings && !showBin && (tab == Tab.Photos || openAlbum != null || showAlbumVideos || showAlbumAllPhotos)) gridSort else null,
+                    onSortChange = { GridSortSetting.set(context, it) }
                 )
             }
 
@@ -848,14 +858,17 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 shown == "photos" -> {
                     PhotoGrid(filteredHomePhotos, selected, loading, grouped = search.isBlank(),
                         emptyText = if (search.isNotBlank()) "No media match \"$search\"" else "No media found",
-                        onOpen = { openPhoto(filteredHomePhotos, it) }, onLongPress = ::toggle, locator = thumbnailLocator)
+                        onOpen = { openPhoto(filteredHomePhotos, it) }, onLongPress = ::toggle, locator = thumbnailLocator,
+                        sort = gridSort, showAlbumNames = homeAlbumMode == "all")
                 }
                 shown.startsWith("album:") -> {
                     val album = allAlbums.firstOrNull { "album:${it.key}" == shown }
-                    val albumItems = album?.photos.orEmpty().filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
-                    PhotoGrid(albumItems, selected, loading, grouped = false,
+                    val albumSorted = remember(album, gridRank) { inGridOrder(album?.photos.orEmpty()) }
+                    val albumItems = albumSorted.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
+                    PhotoGrid(albumItems, selected, loading, grouped = search.isBlank(),
                         emptyText = if (album?.kind == AlbumSummary.Kind.Lumora) "Select photos in Photos, then tap Add to album" else "This album is empty",
-                        onOpen = { openPhoto(albumItems, it) }, onLongPress = ::toggle, locator = thumbnailLocator)
+                        onOpen = { openPhoto(albumItems, it) }, onLongPress = ::toggle, locator = thumbnailLocator,
+                        sort = gridSort, showAlbumNames = album?.kind == AlbumSummary.Kind.Lumora)
                 }
                 shown == "deleted" -> RecentlyDeletedScreen(
                     items = binItems, selected = selected, loading = loading, keepDays = binKeepDays,
@@ -869,7 +882,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 )
                 shown == "all" -> PhotoGrid(albumPhotos.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) },
                     selected, loading, grouped = search.isBlank(), emptyText = "No photos found on this device.",
-                    onOpen = { openPhoto(albumPhotos, it) }, onLongPress = ::toggle, locator = thumbnailLocator)
+                    onOpen = { openPhoto(albumPhotos, it) }, onLongPress = ::toggle, locator = thumbnailLocator, sort = gridSort)
                 shown == "videos" -> {
                     Column(Modifier.fillMaxSize()) {
                         if (!videoAccess) {
@@ -885,7 +898,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                         }
                         PhotoGrid(albumVideos, selected, loading, grouped = search.isBlank(),
                             emptyText = if (!videoAccess) "Allow video access to see your videos." else "No videos found on this device.",
-                            onOpen = { openPhoto(albumVideos, it) }, onLongPress = ::toggle, locator = thumbnailLocator)
+                            onOpen = { openPhoto(albumVideos, it) }, onLongPress = ::toggle, locator = thumbnailLocator, sort = gridSort)
                     }
                 }
                 else -> AlbumsScreen(
@@ -1321,7 +1334,9 @@ private fun Header(
     onSearchChange: (String) -> Unit,
     onBack: () -> Unit,
     onSettings: () -> Unit,
-    onCloseSettings: () -> Unit
+    onCloseSettings: () -> Unit,
+    sort: GridSort? = null,
+    onSortChange: (GridSort) -> Unit = {}
 ) {
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1360,6 +1375,7 @@ private fun Header(
                     color = LumoraColors.TextSecondary, fontSize = 13.sp
                 )
             }
+            if (sort != null) GridSortButton(sort, onSortChange)
             if (canSearch) {
                 IconButton(onClick = onSearchToggle) {
                     Icon(if (searchOpen) Icons.Rounded.SearchOff else Icons.Rounded.Search,
@@ -1755,69 +1771,86 @@ private fun HomeAlbumCard(album: AlbumSummary, onOpen: () -> Unit, onTogglePin: 
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PhotoGrid(
     photos: List<GalleryPhoto>,
-    selected: List<String>,
+    selected: MutableList<String>,
     loading: Boolean,
     grouped: Boolean,
     emptyText: String,
     onOpen: (GalleryPhoto) -> Unit,
     onLongPress: (GalleryPhoto) -> Unit,
     locator: ThumbnailLocator? = null,
-    cornerLabel: ((GalleryPhoto) -> String?)? = null
+    cornerLabel: ((GalleryPhoto) -> String?)? = null,
+    sort: GridSort? = null,
+    showAlbumNames: Boolean = true
 ) {
     if (photos.isEmpty()) { EmptyState(loading, emptyText); return }
-    val monthFormat = remember { SimpleDateFormat("MMMM yyyy", Locale.getDefault()) }
-    val sections = remember(photos, grouped) {
-        if (!grouped) listOf("" to photos)
-        else photos.groupBy { monthFormat.format(Date(it.dateSeconds * 1000)) }.toList()
+    // Date sorts show a header for each day, as Today, Yesterday or the date, with the place beside it.
+    val days = remember(photos, grouped, sort) {
+        if (!grouped || sort == null || !sort.field.isDate) null
+        else DayGroups.group(photos, { sort.dayOf(it, GridSort.gallery) ?: 0L })
     }
     val gridState = rememberLazyGridState()
     // Grid position of each photo, so the viewer can scroll back to the one it closes on.
-    val indexByKey = remember(sections) {
+    val indexByKey = remember(photos, days) {
         val map = HashMap<String, Int>(photos.size * 2)
         var index = 0
-        sections.forEach { (title, items) -> if (title.isNotEmpty()) index++; items.forEach { map[it.key] = index++ } }
+        if (days == null) photos.forEach { map[it.key] = index++ }
+        else days.forEach { day -> index++; day.items.forEach { map[it.key] = index++ } }
         map
     }
+    val keys = remember(photos) { photos.map { it.key } }
     LazyVerticalGrid(GridCells.Adaptive(112.dp), state = gridState,
-        modifier = Modifier.fillMaxSize().thumbnailSource(locator, gridState) { indexByKey[it] },
+        modifier = Modifier.fillMaxSize().thumbnailSource(locator, gridState) { indexByKey[it] }
+            .dragToSelect(gridState, keys, selected, startPadding = 3.dp),
         contentPadding = PaddingValues(start = 3.dp, end = 3.dp, bottom = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        sections.forEach { (title, items) ->
-            if (title.isNotEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }, key = "month:$title") {
-                    Text(title, color = LumoraColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(start = 14.dp, top = 16.dp, bottom = 8.dp))
-                }
+        if (days == null) photoTiles(photos, selected, onOpen, onLongPress, locator, cornerLabel)
+        else days.forEachIndexed { i, day ->
+            item(span = { GridItemSpan(maxLineSpan) }, key = "day:$i:${day.epochDay}", contentType = "day") {
+                GalleryDayHeader(day.title, day.items, showAlbumNames)
             }
-            items(items, key = { it.key }) { photo ->
-                val isSelected = photo.key in selected
-                Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp))
-                    .combinedClickable(onClick = { onOpen(photo) }, onLongClick = { onLongPress(photo) }, role = Role.Image)
-                    .semantics { contentDescription = photo.name; this.selected = isSelected }) {
-                    // Selection eases the tile in rather than snapping.
-                    val inset by animateDpAsState(if (isSelected) 8.dp else 0.dp, spring(stiffness = Spring.StiffnessMediumLow), label = "tileInset")
-                    AsyncImage(photo.uri, null, Modifier.fillMaxSize().padding(inset)
-                        .clip(RoundedCornerShape(6.dp + inset / 2)), contentScale = ContentScale.Crop,
-                        onSuccess = { state -> locator?.rememberThumbnail(photo.key, state.result.memoryCacheKey) })
-                    if (photo.isVideo) {
-                        VideoDurationBadge(rememberVideoDuration(photo), Modifier.align(Alignment.BottomEnd).padding(6.dp))
-                    }
-                    cornerLabel?.invoke(photo)?.let { label ->
-                        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(8.dp))
-                                .background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 6.dp, vertical = 2.dp))
-                    }
-                    if (selected.isNotEmpty()) {
-                        Box(Modifier.align(Alignment.TopStart).padding(6.dp).size(22.dp).clip(CircleShape)
-                            .background(if (isSelected) LumoraColors.Accent else Color.Black.copy(alpha = 0.35f))
-                            .border(2.dp, Color.White, CircleShape), contentAlignment = Alignment.Center) {
-                            if (isSelected) Icon(Icons.Rounded.Check, null, tint = LumoraColors.OnAccent, modifier = Modifier.size(15.dp))
-                        }
-                    }
+            photoTiles(day.items, selected, onOpen, onLongPress, locator, cornerLabel)
+        }
+    }
+}
+
+private fun LazyGridScope.photoTiles(
+    items: List<GalleryPhoto>,
+    selected: List<String>,
+    onOpen: (GalleryPhoto) -> Unit,
+    onLongPress: (GalleryPhoto) -> Unit,
+    locator: ThumbnailLocator?,
+    cornerLabel: ((GalleryPhoto) -> String?)?
+) {
+    items(items, key = { it.key }, contentType = { "photo" }) { photo ->
+        val isSelected = photo.key in selected
+        // Long press is handled by the grid (press and slide to select more); screen readers still get it here.
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp))
+            .clickable(role = Role.Image) { onOpen(photo) }
+            .semantics {
+                contentDescription = photo.name; this.selected = isSelected
+                onLongClick(if (isSelected) "Unselect" else "Select") { onLongPress(photo); true }
+            }) {
+            // Selection eases the tile in rather than snapping.
+            val inset by animateDpAsState(if (isSelected) 8.dp else 0.dp, spring(stiffness = Spring.StiffnessMediumLow), label = "tileInset")
+            AsyncImage(photo.uri, null, Modifier.fillMaxSize().padding(inset)
+                .clip(RoundedCornerShape(6.dp + inset / 2)), contentScale = ContentScale.Crop,
+                onSuccess = { state -> locator?.rememberThumbnail(photo.key, state.result.memoryCacheKey) })
+            if (photo.isVideo) {
+                VideoDurationBadge(rememberVideoDuration(photo), Modifier.align(Alignment.BottomEnd).padding(6.dp))
+            }
+            cornerLabel?.invoke(photo)?.let { label ->
+                Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 6.dp, vertical = 2.dp))
+            }
+            if (selected.isNotEmpty()) {
+                Box(Modifier.align(Alignment.TopStart).padding(6.dp).size(22.dp).clip(CircleShape)
+                    .background(if (isSelected) LumoraColors.Accent else Color.Black.copy(alpha = 0.35f))
+                    .border(2.dp, Color.White, CircleShape), contentAlignment = Alignment.Center) {
+                    if (isSelected) Icon(Icons.Rounded.Check, null, tint = LumoraColors.OnAccent, modifier = Modifier.size(15.dp))
                 }
             }
         }
@@ -1829,7 +1862,7 @@ private fun PhotoGrid(
 @Composable
 private fun RecentlyDeletedScreen(
     items: List<RecentlyDeleted.Item>,
-    selected: List<String>,
+    selected: MutableList<String>,
     loading: Boolean,
     keepDays: Int,
     waitingCount: Int,

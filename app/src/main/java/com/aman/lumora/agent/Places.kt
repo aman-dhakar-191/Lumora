@@ -48,6 +48,15 @@ object Places {
 
     /** A short name for a spot, e.g. "Panaji, Goa, India", or null when unknown. */
     suspend fun describe(context: Context, lat: Double, lng: Double): String? {
+        val a = lookup(context, lat, lng) ?: return null
+        val parts = listOf(a.locality ?: a.subAdminArea, a.adminArea, a.countryName)
+            .mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            .distinctBy { it.lowercase() }
+        return parts.joinToString(", ").ifEmpty { null }
+    }
+
+    /** The address Android's Geocoder gives for a spot, or null when it has none. */
+    suspend fun lookup(context: Context, lat: Double, lng: Double): Address? {
         if (!Geocoder.isPresent()) return null
         val geocoder = Geocoder(context.applicationContext, Locale.getDefault())
         val found: Address? = try {
@@ -61,11 +70,7 @@ object Places {
         } catch (_: IllegalArgumentException) {
             null
         }
-        val a = found ?: return null
-        val parts = listOf(a.locality ?: a.subAdminArea, a.adminArea, a.countryName)
-            .mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
-            .distinctBy { it.lowercase() }
-        return parts.joinToString(", ").ifEmpty { null }
+        return found
     }
 
     /** Great-circle distance in kilometres. */
