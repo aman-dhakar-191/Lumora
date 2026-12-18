@@ -296,6 +296,35 @@ object LumoraOnlyFolders {
         return Outcome.Done(Library.LumoraOnlyFolder(Uri.fromFile(directory).toString(), album.name, relative), stillListed)
     }
 
+    /** The folder on disk for a path like `pictures/gallery/owner/hm`, with its real case, or null. */
+    fun findFolder(folderPath: String): File? = runCatching { resolveFolder(folderPath) }.getOrNull()
+
+    /**
+     * After every photo and video of a hidden album moved into Private Space, the folder is
+     * no longer an album: drop its `.nomedia` marker and remove the folder when nothing else is
+     * in it. Returns true when the folder has no photos or videos left, so Lumora stops
+     * listing it. A folder that still holds media is left exactly as it was.
+     */
+    fun retireIfEmpty(context: Context, folder: Library.LumoraOnlyFolder): Boolean {
+        if (list(context, folder).isNotEmpty()) return false
+        val treeUri = Uri.parse(folder.treeUri)
+        if (treeUri.scheme == "file") {
+            val directory = File(treeUri.path ?: return true)
+            val rest = directory.listFiles().orEmpty().filterNot { it.name == ".nomedia" }
+            // Recently deleted keeps a hidden album's deleted files here as dot files: keep the folder then.
+            if (rest.isEmpty()) { File(directory, ".nomedia").delete(); directory.delete() }
+            return true
+        }
+        runCatching {
+            val tree = DocumentFile.fromTreeUri(context, treeUri) ?: return true
+            val rest = tree.listFiles().filterNot { it.name == ".nomedia" }
+            if (rest.isEmpty()) { tree.findFile(".nomedia")?.delete(); tree.delete() }
+            context.contentResolver.releasePersistableUriPermission(treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+        return true
+    }
+
     /** Finds the folder on disk; album paths are stored lower-case, so match each part case-insensitively. */
     private fun resolveFolder(folderPath: String): File? {
         val parts = folderPath.trim('/').split('/').filter { it.isNotBlank() }

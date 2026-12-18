@@ -42,7 +42,11 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
         val isVideo: Boolean,
         val sha256: String?,
         /** Where an item added straight into an album came from (e.g. DCIM/Camera), for moving it back. */
-        val originPath: String = ""
+        val originPath: String = "",
+        /** Plain size in bytes as recorded at import; 0 when unknown (older albums). */
+        val size: Long = 0L,
+        /** When the photo or video was taken, in seconds; 0 until known. Albums sort by it, newest first. */
+        val dateSeconds: Long = 0L
     )
 
     /** One source file that was encrypted and verified, kept until the owner confirms deleting it. */
@@ -53,7 +57,14 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
 
     data class ImportResult(val album: Album, val verifiedSources: List<VerifiedSource>, val sourceFolderName: String, val sourceTreeUri: Uri)
 
-    data class DeleteResult(val deleted: Int, val kept: Int, val folderRemoved: Boolean = false)
+    /** [keptNames] are the originals that stayed where they were, so the owner can be told which. */
+    data class DeleteResult(val deleted: Int, val kept: Int, val folderRemoved: Boolean = false, val keptNames: List<String> = emptyList())
+
+    /**
+     * What Move out did: [uris] covers every item now outside Private Space, [skipped] of them
+     * because the exact same file (same name, size and bytes) was already in the folder.
+     */
+    data class RestoreResult(val album: Album, val uris: List<Uri>, val skipped: Int, val folders: List<String>)
 
     data class DecryptResult(val restored: Int, val failed: Int, val encryptedRemoved: Boolean)
 
@@ -77,7 +88,65 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
             val file = File(root, item.optString("storedName"))
             if (!file.isFile) null else Item(item.getString("id"), albumId, item.getString("name"),
                 item.optString("relativePath"), file, isVideoName(item.getString("name")),
-                item.optString("sha256").takeIf { it.isNotBlank() }, item.optString("originPath"))
+                item.optString("sha256").takeIf { it.isNotBlank() }, item.optString("originPath"), item.optLong("size"), item.optLong("date"))
+        }
+    }
+
+    /** Newest first, photos and videos together, the same order as the gallery outside. */
+    fun sortedItems(albumId: String): List<Item> =
+        items(albumId).sortedWith(compareByDescending<Item> { it.dateSeconds }.thenBy { it.name.lowercase() })
+
+    /**
+     * Older private albums didn't record when each item was taken. Works it out once from the
+     * file name (IMG_20231201_123456 and the like) or, failing that, from the photo's EXIF or
+     * the video's own date, reading the encrypted file in memory only, and saves it in the index.
+     * Returns how many items got a date.
+     */
+    @Synchronized
+    fun fillMissingDates(albumId: String): Int {
+        val missing = items(albumId).filter { it.dateSeconds <= 0L }
+        if (missing.isEmpty()) return 0
+        val found = mutableMapOf<String, Long>()
+        missing.forEach { item ->
+            val date = DateGuess.fromName(item.name) ?: runCatching { dateFromContent(item) }.getOrNull()
+            if (date != null && date > 0) found[item.id] = date
+        }
+        if (found.isEmpty()) return 0
+        val index = readIndex()
+        index.optJSONArray("albums").objects().firstOrNull { it.optString("id") == albumId }
+            ?.optJSONArray("photos").objects().forEach { entry -> found[entry.optString("id")]?.let { entry.put("date", it) } }
+        writeIndex(index)
+        return found.size
+    }
+
+    private fun dateFromContent(item: Item): Long? {
+        if (!SecureMediaFormat.isCurrentFormat(item.file)) return null
+        if (item.isVideo) {
+            val retriever = android.media.MediaMetadataRetriever()
+            return try {
+                retriever.setDataSource(openVideo(item))
+                DateGuess.fromVideo(retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DATE))
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+        SecureMediaFormat.Reader(item.file, wrapper).use { reader ->
+            val stream = object : java.io.InputStream() {
+                var position = 0L
+                override fun read(): Int {
+                    val one = ByteArray(1)
+                    return if (read(one, 0, 1) <= 0) -1 else one[0].toInt() and 0xff
+                }
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    if (len == 0) return 0
+                    val n = reader.readAt(position, b, off, len)
+                    if (n > 0) position += n
+                    return n
+                }
+            }
+            val exif = androidx.exifinterface.media.ExifInterface(stream)
+            return DateGuess.fromExif(exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL))
+                ?: DateGuess.fromExif(exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME))
         }
     }
 
@@ -147,7 +216,8 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
                     .put("relativePath", entry.relative)
                     .put("storedName", "$albumId/${destination.name}")
                     .put("size", written.plainLength)
-                    .put("sha256", written.sha256))
+                    .put("sha256", written.sha256)
+                    .put("date", entry.photo.dateSeconds))
                 verified += VerifiedSource(entry.photo.uri, entry.photo.name, written.plainLength,
                     entry.photo.dateSeconds, photoId, written.sha256)
             }
@@ -216,7 +286,8 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
                     .put("originPath", photo.folderPath.trim('/').replace('\\', '/'))
                     .put("storedName", "$albumId/${destination.name}")
                     .put("size", result.plainLength)
-                    .put("sha256", result.sha256))
+                    .put("sha256", result.sha256)
+                    .put("date", photo.dateSeconds))
                 newIds += photoId
                 verified += VerifiedSource(photo.uri, photo.name, result.plainLength, photo.dateSeconds, photoId, result.sha256)
             }
@@ -289,6 +360,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
         val stored = items(result.album.id).associateBy { it.id }
         var deleted = 0
         var kept = 0
+        val keptNames = mutableListOf<String>()
         result.verifiedSources.forEachIndexed { index, source ->
             onProgress(index, result.verifiedSources.size)
             if (source.uri in skipUris) return@forEachIndexed
@@ -306,14 +378,33 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
                     }
                     digest.digest().joinToString("") { "%02x".format(it) }
                 }
-                encryptedMatches && sourceHash == source.sha256 &&
-                    context.contentResolver.delete(source.uri, null, null) > 0
+                encryptedMatches && sourceHash == source.sha256 && deleteSource(source.uri)
             } catch (_: Exception) {
                 false
             }
-            if (removed) deleted++ else kept++
+            if (removed) deleted++ else { kept++; keptNames += source.name }
         }
-        return DeleteResult(deleted, kept, false)
+        return DeleteResult(deleted, kept, false, keptNames)
+    }
+
+    /**
+     * Removes one verified original, whatever kind it is: a media library item, a file in a
+     * hidden album (needs All files access) or a document in a folder the owner granted.
+     * Hidden albums' files are never in the media library, so a plain media delete used to
+     * fail for every one of them and leave the whole album behind.
+     */
+    private fun deleteSource(uri: Uri): Boolean {
+        return when {
+            uri.scheme == "file" -> {
+                val file = File(uri.path ?: return false)
+                file.isFile && file.delete()
+            }
+            uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY ->
+                context.contentResolver.delete(uri, null, null) > 0
+            uri.scheme == "content" && DocumentsContract.isDocumentUri(context, uri) ->
+                DocumentsContract.deleteDocument(context.contentResolver, uri)
+            else -> false
+        }
     }
 
     // ---- Import, verification and Move & Encrypt ---------------------------------------------
@@ -375,7 +466,8 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
                     .put("relativePath", entry.relative)
                     .put("storedName", "$albumId/${destination.name}")
                     .put("size", written.plainLength)
-                    .put("sha256", written.sha256))
+                    .put("sha256", written.sha256)
+                    .put("date", modifiedBefore / 1000))
                 verified += VerifiedSource(entry.doc.uri, entry.name, written.plainLength, modifiedBefore, photoId, written.sha256)
             }
             onProgress(pending.size, pending.size, "Saving")
@@ -471,91 +563,220 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
         if (items(albumId).isEmpty()) deleteAlbum(albumId)
     }
 
-    /** Restore into the shared media library; keep encryption unless every file verifies. */
-    fun restoreAlbumToMediaStore(albumId: String, itemIds: Set<String>? = null, onProgress: (Int, Int) -> Unit = { _, _ -> }): Pair<Album, List<Uri>> {
+    /**
+     * Moves items back out of Private Space; keeps the encrypted copies unless every file verifies.
+     * Each item goes back to the folder it came from when that folder still exists (a hidden
+     * folder is written to directly, so it stays hidden), otherwise into one flat
+     * Pictures/Lumora/<album> folder. A file that is already there with the same name, size and
+     * bytes isn't copied a second time.
+     */
+    fun restoreAlbumToMediaStore(albumId: String, itemIds: Set<String>? = null, onProgress: (Int, Int) -> Unit = { _, _ -> }): RestoreResult {
         val album = albums().firstOrNull { it.id == albumId } ?: error("Encrypted album not found")
         val list = items(albumId).filter { itemIds == null || it.id in itemIds }
         require(list.isNotEmpty()) { "There's nothing here to move out" }
-        val restored = mutableListOf<Uri>()
+        val flat = Environment.DIRECTORY_PICTURES + "/Lumora/" +
+            album.name.replace('/', '_').replace('\\', '_').trim().trimStart('.').ifBlank { "Restored" } + "/"
+        val targets = mutableMapOf<Pair<String, Boolean>, RestoreTarget>()
+        val written = mutableListOf<Uri>()     // created by this move: removed again if it fails
+        val all = mutableListOf<Uri>()         // every item now outside, already-there copies included
+        val folders = linkedSetOf<String>()
+        var skipped = 0
         try {
             list.forEachIndexed { index, item ->
                 onProgress(index, list.size)
-                val extension = item.name.substringAfterLast('.', "").lowercase()
-                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
-                    ?: if (item.isVideo) "video/*" else "image/*"
-                val collection = if (item.isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                val relativePath = originalFolder(item)
-                    // One folder for photos and videos alike, so the album comes back as one album.
-                    ?: (Environment.DIRECTORY_PICTURES + "/Lumora/" + album.name.replace('/', '_').ifBlank { "Restored" } + "/" +
-                        item.relativePath.trim('/').let { if (it.isEmpty()) "" else "$it/" })
-                val values = android.content.ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, item.name)
-                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                val path = item.originPath.ifBlank { item.relativePath }.trim('/')
+                val target = targets.getOrPut(path to item.isVideo) { targetFor(path, item.isVideo, flat) }
+                folders += target.label
+                val already = existingCopy(item, target)
+                if (already != null) {
+                    all += already
+                    skipped++
+                } else {
+                    val uri = when (target) {
+                        is RestoreTarget.Folder -> writeToFolder(item, target.dir)
+                        is RestoreTarget.Media -> writeToMediaStore(item, target.relativePath)
                     }
-                }
-                val uri = context.contentResolver.insert(collection, values) ?: error("Couldn't create " + item.name + " in the media library")
-                restored += uri
-                val digest = MessageDigest.getInstance("SHA-256")
-                var length = 0L
-                context.contentResolver.openOutputStream(uri, "w")?.use { out ->
-                    if (SecureMediaFormat.isCurrentFormat(item.file)) {
-                        SecureMediaFormat.Reader(item.file, wrapper).use { reader ->
-                            for (segment in 0 until reader.segmentCount) {
-                                val bytes = reader.segment(segment)
-                                out.write(bytes); digest.update(bytes); length += bytes.size
-                            }
-                        }
-                    } else {
-                        legacyStream(item.file).use { input ->
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
-                                val count = input.read(buffer)
-                                if (count < 0) break
-                                out.write(buffer, 0, count); digest.update(buffer, 0, count); length += count
-                            }
-                        }
-                    }
-                } ?: error("Couldn't write " + item.name)
-                val expected = item.sha256 ?: digest.digest().toHex()
-                val check = MessageDigest.getInstance("SHA-256")
-                var readLength = 0L
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        check.update(buffer, 0, count); readLength += count
-                    }
-                } ?: error("Couldn't verify " + item.name)
-                check(readLength == length && check.digest().toHex() == expected) { item.name + " failed restore verification" }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    context.contentResolver.update(uri, android.content.ContentValues().apply {
-                        put(MediaStore.MediaColumns.IS_PENDING, 0)
-                    }, null, null)
+                    written += uri
+                    all += uri
                 }
             }
             if (itemIds == null) deleteAlbum(albumId) else removeItemsAndFiles(albumId, list.map { it.id }.toSet())
-            return album to restored
+            return RestoreResult(album, all, skipped, folders.toList())
         } catch (error: Throwable) {
-            restored.forEach { runCatching { context.contentResolver.delete(it, null, null) } }
+            written.forEach { uri ->
+                runCatching { if (uri.scheme == "file") File(uri.path!!).delete() else context.contentResolver.delete(uri, null, null) }
+            }
             throw error
         }
     }
 
-    /**
-     * The phone folder an item came from (e.g. DCIM/Camera/), when it is one the media library
-     * accepts for that kind of file; otherwise null, and the item goes to Pictures/Lumora/<album>.
-     */
-    private fun originalFolder(item: Item): String? {
-        val path = item.originPath.ifBlank { item.relativePath }.trim('/')
-        if (path.isEmpty() || path.split('/').any { it == ".." || it.isBlank() }) return null
-        val top = path.substringBefore('/')
-        val allowed = if (item.isVideo) setOf(Environment.DIRECTORY_DCIM, Environment.DIRECTORY_MOVIES, Environment.DIRECTORY_PICTURES)
-            else setOf(Environment.DIRECTORY_DCIM, Environment.DIRECTORY_PICTURES)
-        return if (top in allowed) "$path/" else null
+    private sealed interface RestoreTarget {
+        val label: String
+        /** A media library folder such as `DCIM/Camera/`. */
+        data class Media(val relativePath: String) : RestoreTarget {
+            override val label: String get() = relativePath.trim('/')
+        }
+        /** A hidden (.nomedia) folder, written with All files access so it stays hidden. */
+        data class Folder(val dir: File) : RestoreTarget {
+            override val label: String get() =
+                dir.absolutePath.removePrefix(Environment.getExternalStorageDirectory().absolutePath).trim('/')
+        }
+    }
+
+    /** Where an item from [path] goes back to: its own folder if it still exists, else [flat]. */
+    private fun targetFor(path: String, isVideo: Boolean, flat: String): RestoreTarget {
+        val fallback = RestoreTarget.Media(flat)
+        if (path.isEmpty() || path.split('/').any { it.isBlank() || it == "." || it == ".." }) return fallback
+        val dir = LumoraOnlyFolders.findFolder(path)
+        if (dir != null) {
+            if (File(dir, ".nomedia").exists()) {
+                // Its hidden album: write there directly so it stays out of other galleries.
+                return if (LumoraOnlyFolders.hasAllFilesAccess() && dir.canWrite()) RestoreTarget.Folder(dir) else fallback
+            }
+            val relative = dir.absolutePath.removePrefix(Environment.getExternalStorageDirectory().absolutePath).trim('/')
+            return if (mediaStoreTakes(relative, isVideo)) RestoreTarget.Media("$relative/") else fallback
+        }
+        // Without All files access the folder may not be visible as a file; the media library
+        // still knows it (with its real upper and lower case) while it holds any photo or video.
+        val known = mediaStoreFolder(path) ?: return fallback
+        return if (mediaStoreTakes(known, isVideo)) RestoreTarget.Media("$known/") else fallback
+    }
+
+    private fun mediaStoreTakes(relative: String, isVideo: Boolean): Boolean {
+        val top = relative.substringBefore('/')
+        val allowed = if (isVideo) listOf(Environment.DIRECTORY_DCIM, Environment.DIRECTORY_MOVIES, Environment.DIRECTORY_PICTURES)
+            else listOf(Environment.DIRECTORY_DCIM, Environment.DIRECTORY_PICTURES)
+        return allowed.any { it.equals(top, ignoreCase = true) }
+    }
+
+    /** The folder as the media library spells it (e.g. `Pictures/Gallery/owner/HM`), if it lists anything there. */
+    private fun mediaStoreFolder(path: String): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return runCatching {
+            context.contentResolver.query(MediaStore.Files.getContentUri("external"), arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),
+                "${MediaStore.MediaColumns.RELATIVE_PATH} = ? COLLATE NOCASE", arrayOf("$path/"), null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0)?.trim('/') else null
+            }
+        }.getOrNull()
+    }
+
+    /** The item's plain size and SHA-256, read from the encrypted copy when the index doesn't have them. */
+    private fun fingerprint(item: Item): Pair<Long, String> {
+        val known = item.sha256
+        if (item.size > 0 && known != null) return item.size to known
+        if (SecureMediaFormat.isCurrentFormat(item.file)) return SecureMediaFormat.sha256Of(item.file, wrapper)
+        val digest = MessageDigest.getInstance("SHA-256")
+        var length = 0L
+        legacyStream(item.file).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n); length += n
+            }
+        }
+        return length to digest.digest().toHex()
+    }
+
+    private fun hashOf(uri: Uri): Pair<Long, String>? = context.contentResolver.openInputStream(uri)?.use { input ->
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        var length = 0L
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            digest.update(buffer, 0, n); length += n
+        }
+        length to digest.digest().toHex()
+    }
+
+    /** A file already in [target] with the item's name, size and bytes, or null. */
+    private fun existingCopy(item: Item, target: RestoreTarget): Uri? = runCatching {
+        val candidates = mutableListOf<Pair<Uri, Long>>()
+        when (target) {
+            is RestoreTarget.Folder -> File(target.dir, item.name).takeIf { it.isFile }?.let { candidates += Uri.fromFile(it) to it.length() }
+            is RestoreTarget.Media -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val collection = if (item.isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                context.contentResolver.query(collection, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.SIZE),
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ? COLLATE NOCASE AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ? COLLATE NOCASE",
+                    arrayOf(target.relativePath, item.name), null)?.use { c ->
+                    while (c.moveToNext()) candidates += android.content.ContentUris.withAppendedId(collection, c.getLong(0)) to c.getLong(1)
+                }
+            }
+        }
+        if (candidates.isEmpty()) return@runCatching null
+        val print = fingerprint(item)
+        candidates.firstOrNull { (uri, size) -> size == print.first && hashOf(uri) == print }?.first
+    }.getOrNull()
+
+    /** Streams the item's plain bytes into [out]; returns length and SHA-256 of what was written. */
+    private fun writePlain(item: Item, out: java.io.OutputStream): Pair<Long, String> {
+        val digest = MessageDigest.getInstance("SHA-256")
+        var length = 0L
+        if (SecureMediaFormat.isCurrentFormat(item.file)) {
+            SecureMediaFormat.Reader(item.file, wrapper).use { reader ->
+                for (segment in 0 until reader.segmentCount) {
+                    val bytes = reader.segment(segment)
+                    out.write(bytes); digest.update(bytes); length += bytes.size
+                }
+            }
+        } else {
+            legacyStream(item.file).use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    out.write(buffer, 0, count); digest.update(buffer, 0, count); length += count
+                }
+            }
+        }
+        return length to digest.digest().toHex()
+    }
+
+    private fun writeToMediaStore(item: Item, relativePath: String): Uri {
+        val extension = item.name.substringAfterLast('.', "").lowercase()
+        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+            ?: if (item.isVideo) "video/*" else "image/*"
+        val collection = if (item.isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val values = android.content.ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, item.name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+        }
+        val uri = context.contentResolver.insert(collection, values) ?: error("Couldn't create " + item.name + " in the media library")
+        try {
+            val (length, hash) = context.contentResolver.openOutputStream(uri, "w")?.use { writePlain(item, it) }
+                ?: error("Couldn't write " + item.name)
+            val expected = item.sha256 ?: hash
+            check(hashOf(uri) == (length to expected)) { item.name + " failed restore verification" }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                context.contentResolver.update(uri, android.content.ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }, null, null)
+            }
+            return uri
+        } catch (error: Throwable) {
+            runCatching { context.contentResolver.delete(uri, null, null) }
+            throw error
+        }
+    }
+
+    private fun writeToFolder(item: Item, dir: File): Uri {
+        val safeName = item.name.substringAfterLast('/').substringAfterLast('\\').trimStart('.').ifBlank { "media" }
+        val name = BinRules.freeName(safeName) { File(dir, it).exists() }
+        val file = File(dir, name)
+        try {
+            val (length, hash) = FileOutputStream(file).use { out -> writePlain(item, out).also { out.fd.sync() } }
+            val expected = item.sha256 ?: hash
+            check(hashOf(Uri.fromFile(file)) == (length to expected)) { item.name + " failed restore verification" }
+            return Uri.fromFile(file)
+        } catch (error: Throwable) {
+            file.delete()
+            throw error
+        }
     }
 
     private fun restore(item: Item, target: DocumentFile): Boolean {
