@@ -54,6 +54,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -846,9 +847,14 @@ private fun EncryptedAlbumView(
     onAddPhotos: (() -> Unit)?,
     onMoveOut: (Set<String>) -> Unit
 ) {
+    val context = LocalContext.current
     var items by remember { mutableStateOf<List<PrivateSpaceStore.Item>?>(null) }
+    // When each item came into Private Space (its encrypted file's time) and its size, for the sort menu.
+    var addedById by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var sizeById by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var openIndex by remember { mutableIntStateOf(-1) }
     val selected = remember(album.id) { mutableStateListOf<String>() }
+    val gridSort = GridSortSetting.current(context)
     val locator = remember { ThumbnailLocator() }
     val gridState = rememberLazyGridState()
     LaunchedEffect(album.id, album.itemCount) {
@@ -859,8 +865,20 @@ private fun EncryptedAlbumView(
             val filled = withContext(Dispatchers.IO) { runCatching { store.fillMissingDates(album.id) }.getOrDefault(0) }
             if (filled > 0) items = withContext(Dispatchers.IO) { store.sortedItems(album.id) }
         }
+        val loaded = items.orEmpty()
+        withContext(Dispatchers.IO) {
+            loaded.associate { it.id to it.file.lastModified() / 1000 } to loaded.associate { it.id to (if (it.size > 0) it.size else it.file.length()) }
+        }.let { (added, sizes) -> addedById = added; sizeById = sizes }
     }
-    val list = items
+    val accessors = remember(addedById, sizeById) {
+        GridSort.Accessors<PrivateSpaceStore.Item>(
+            added = { addedById[it.id] ?: it.dateSeconds },
+            captured = { it.dateSeconds },
+            name = { it.name },
+            size = { sizeById[it.id] ?: it.size }
+        )
+    }
+    val list = remember(items, gridSort, accessors) { items?.let { gridSort.sort(it, accessors) } }
     // The viewer opens over the album, so each item can grow out of its tile and shrink back.
     if (list != null && openIndex in list.indices) {
         EncryptedViewer(store, list, openIndex, locator,
@@ -877,6 +895,7 @@ private fun EncryptedAlbumView(
                 Icon(Icons.Rounded.LockOpen, null); Spacer(Modifier.width(6.dp)); Text("Move out")
             }
         } else PrivateTopBar(album.name, "${album.itemCount} encrypted items", onBack) {
+            GridSortButton(gridSort) { GridSortSetting.set(context, it) }
             if (onAddPhotos != null) IconButton(onClick = onAddPhotos, enabled = !busy) { Icon(Icons.Rounded.AddPhotoAlternate, "Add photos", tint = LumoraColors.Accent) }
             IconButton(onClick = onLock) { Icon(Icons.Rounded.Lock, "Lock now", tint = LumoraColors.Accent) }
         }
@@ -900,40 +919,48 @@ private fun EncryptedAlbumView(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             return@Column
         }
-        val showHeaders = list.any { it.relativePath.isNotEmpty() }
-        val groups = remember(list) { list.groupBy { it.relativePath } }
-        val indexById = remember(groups, showHeaders) {
+        // Date sorts show a header for each day; when the album came from several folders, the
+        // header names them (never a place, so nothing is looked up for private photos).
+        val days = remember(list, gridSort, accessors) {
+            if (!gridSort.field.isDate) null else DayGroups.group(list, { gridSort.dayOf(it, accessors) ?: 0L })
+        }
+        val severalFolders = remember(list) { list.map { it.relativePath.trim('/').lowercase() }.distinct().size > 1 }
+        val indexById = remember(list, days) {
             val map = HashMap<String, Int>(list.size * 2)
             var index = 0
-            groups.forEach { (_, group) -> if (showHeaders) index++; group.forEach { map[it.id] = index++ } }
+            if (days == null) list.forEach { map[it.id] = index++ }
+            else days.forEach { day -> index++; day.items.forEach { map[it.id] = index++ } }
             map
         }
+        val keys = remember(list) { list.map { it.id } }
+        val positionById = remember(list) { HashMap<String, Int>(list.size * 2).also { m -> list.forEachIndexed { i, it -> m[it.id] = i } } }
         LazyVerticalGrid(GridCells.Fixed(3), state = gridState,
-            modifier = Modifier.thumbnailSource(locator, gridState) { indexById[it] },
+            modifier = Modifier.thumbnailSource(locator, gridState) { indexById[it] }
+                .dragToSelect(gridState, keys, selected, startPadding = 3.dp),
             contentPadding = PaddingValues(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            groups.forEach { (folder, group) ->
-                if (showHeaders) {
-                    item(span = { GridItemSpan(maxLineSpan) }, key = "header:$folder") {
-                        Text(folder.ifBlank { album.name }, color = LumoraColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 12.dp, bottom = 6.dp))
-                    }
-                }
+            val tiles: androidx.compose.foundation.lazy.grid.LazyGridScope.(List<PrivateSpaceStore.Item>) -> Unit = { group ->
                 items(group, key = { it.id }) { item ->
                     val isSelected = item.id in selected
                     Box {
-                        EncryptedThumbnail(store, item, Modifier.combinedClickable(
-                            onClick = {
+                        // Long press is handled by the grid (press and slide to select more); screen readers still get it here.
+                        EncryptedThumbnail(store, item, Modifier.clickable {
                                 if (selected.isNotEmpty()) { if (isSelected) selected.remove(item.id) else selected.add(item.id) }
-                                else openIndex = list.indexOf(item)
-                            },
-                            onLongClick = { if (!isSelected) selected.add(item.id) }
-                        ).graphicsLayer { if (isSelected) { scaleX = 0.88f; scaleY = 0.88f } })
+                                else openIndex = positionById[item.id] ?: -1
+                            }.semantics { onLongClick("Select") { if (!isSelected) selected.add(item.id); true } }
+                            .graphicsLayer { if (isSelected) { scaleX = 0.88f; scaleY = 0.88f } })
                         if (selected.isNotEmpty()) Icon(if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, null,
                             tint = if (isSelected) LumoraColors.Accent else Color.White,
                             modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(22.dp))
                     }
                 }
+            }
+            if (days == null) tiles(list)
+            else days.forEachIndexed { i, day ->
+                item(span = { GridItemSpan(maxLineSpan) }, key = "day:$i:${day.epochDay}") {
+                    DayHeader(day.title, if (severalFolders) privateDayLabel(day.items) else null)
+                }
+                tiles(day.items)
             }
         }
     }
@@ -1129,7 +1156,10 @@ private fun GalleryPickerView(
                 FilterChip(selected = folder == name, onClick = { folder = name }, label = { Text(name, maxLines = 1) })
             }
         }
-        LazyVerticalGrid(GridCells.Fixed(4), contentPadding = PaddingValues(3.dp),
+        val pickerState = rememberLazyGridState()
+        val shownKeys = remember(shown) { shown.map { it.key } }
+        LazyVerticalGrid(GridCells.Fixed(4), state = pickerState, contentPadding = PaddingValues(3.dp),
+            modifier = Modifier.dragToSelect(pickerState, shownKeys, chosen, startPadding = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             items(shown, key = { it.key }) { photo ->
                 val isChosen = photo.key in chosen
