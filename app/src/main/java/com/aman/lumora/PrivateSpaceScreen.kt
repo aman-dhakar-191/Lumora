@@ -350,17 +350,21 @@ private fun UnlockedPrivateSpace(
             progress = "Moving out of Private Space…"
             progressFraction = 0f
             try {
-                val (restoredAlbum, uris) = withContext(Dispatchers.IO) {
+                val outcome = withContext(Dispatchers.IO) {
                     store.restoreAlbumToMediaStore(album.id, target.itemIds) { done, total ->
                         progress = "Moving ${done + 1} of $total"
                         progressFraction = done / total.coerceAtLeast(1).toFloat()
                     }
                 }
+                val restoredAlbum = outcome.album
+                val uris = outcome.uris
                 reload()
                 refreshOpenAlbum(album.id)
                 onRestoreToLumora(restoredAlbum, uris)
-                notice = if (target.itemIds == null) restoredAlbum.name + " is out of Private Space and back in your galleries."
-                    else "${uris.size} items are out of Private Space and back in your galleries."
+                val where = outcome.folders.singleOrNull()?.let { " They're in $it." } ?: ""
+                val skipped = if (outcome.skipped > 0) " ${outcome.skipped} were already there as exact copies, so Lumora didn't copy them again." else ""
+                notice = (if (target.itemIds == null) restoredAlbum.name + " is out of Private Space and back in your galleries."
+                    else "${uris.size} items are out of Private Space and back in your galleries.") + where + skipped
             } catch (error: Throwable) {
                 notice = error.message ?: "Moving out failed. The album is still safe in Private Space."
             } finally {
@@ -848,8 +852,13 @@ private fun EncryptedAlbumView(
     val locator = remember { ThumbnailLocator() }
     val gridState = rememberLazyGridState()
     LaunchedEffect(album.id, album.itemCount) {
-        items = withContext(Dispatchers.IO) { store.items(album.id).sortedWith(compareBy({ it.relativePath.lowercase() }, { it.name.lowercase() })) }
+        items = withContext(Dispatchers.IO) { store.sortedItems(album.id) }
         selected.retainAll(items.orEmpty().map { it.id }.toSet())
+        // Older albums don't know when each item was taken: work it out once, then sort again.
+        if (items.orEmpty().any { it.dateSeconds <= 0L }) {
+            val filled = withContext(Dispatchers.IO) { runCatching { store.fillMissingDates(album.id) }.getOrDefault(0) }
+            if (filled > 0) items = withContext(Dispatchers.IO) { store.sortedItems(album.id) }
+        }
     }
     val list = items
     // The viewer opens over the album, so each item can grow out of its tile and shrink back.

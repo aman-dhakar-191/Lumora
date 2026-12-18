@@ -26,6 +26,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -99,8 +101,19 @@ private data class PendingEncryptedMove(
     val allMediaStoreUris: List<Uri>,
     val totalSourceCount: Int,
     val directDeleted: Int,
-    val directKept: Int
+    val directKept: Int,
+    val keptNames: List<String> = emptyList()
 )
+
+/** A result that stays on screen until it's dismissed, for outcomes the owner has to be able to read. */
+private data class ResultNotice(val title: String, val text: String)
+
+/** "a.jpg, b.mp4 and 12 more", for telling which items stayed behind. */
+private fun namesText(names: List<String>, total: Int = names.size): String {
+    val shown = names.take(6)
+    val more = total - shown.size
+    return shown.joinToString(", ") + if (more > 0) " and $more more" else ""
+}
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -290,6 +303,30 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         scope.launch(Dispatchers.IO) { libraryStore.save(next) }
     }
     fun toast(message: String) { snackbar = message }
+    var resultNotice by remember { mutableStateOf<ResultNotice?>(null) }
+    var duplicateMatches by remember { mutableStateOf<List<DuplicateAlbums.Match>>(emptyList()) }
+    var duplicateProgress by remember { mutableStateOf<String?>(null) }
+    // Once every item of a hidden album is in Private Space, the hidden folder is no longer an
+    // album: stop listing it (its .nomedia marker and empty folder go too). Nothing private shows.
+    fun finishEncryptedMove(album: AlbumSummary) {
+        when (album.kind) {
+            AlbumSummary.Kind.Lumora -> {
+                val sourceId = album.key.removePrefix("lumora:")
+                updateLibrary { it.deleteAlbum(sourceId) }
+            }
+            AlbumSummary.Kind.LumoraOnly -> {
+                val folder = library?.lumoraOnly?.firstOrNull { it.key == album.key }
+                if (folder != null) scope.launch {
+                    val gone = withContext(Dispatchers.IO) { runCatching { LumoraOnlyFolders.retireIfEmpty(context, folder) }.getOrDefault(false) }
+                    if (gone) updateLibrary { current -> current.copy(lumoraOnly = current.lumoraOnly.filterNot { it.key == folder.key }) }
+                    refresh()
+                }
+            }
+            AlbumSummary.Kind.Device -> Unit
+        }
+        pinned.remove(album.key)
+        preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
+    }
     // An AI agent changed Lumora's albums (Settings > AI agents): reload them so the app doesn't save over the change.
     LaunchedEffect(Unit) {
         com.aman.lumora.agent.syncAgentSchedule(context)
@@ -338,16 +375,18 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 pending.requestedUris.size == pending.allMediaStoreUris.size &&
                 pending.allMediaStoreUris.size + pending.directDeleted == pending.totalSourceCount &&
                 pending.directKept == 0
-            if (complete && pending.album.kind == AlbumSummary.Kind.Lumora) {
-                val sourceId = pending.album.key.removePrefix("lumora:")
-                updateLibrary { it.deleteAlbum(sourceId) }
-                pinned.remove(pending.album.key)
-                preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
-            }
-            when {
-                complete -> toast("${pending.album.name} encrypted and moved. All originals were removed.")
-                approved -> toast("${pending.album.name} is encrypted. ${pending.directDeleted + deleted} originals were removed; ${pending.totalSourceCount - pending.directDeleted - deleted} were kept.")
-                else -> toast("${pending.album.name} is encrypted, but Android deletion wasn't approved. The originals remain.")
+            if (complete) finishEncryptedMove(pending.album)
+            val keptCount = pending.totalSourceCount - pending.directDeleted - deleted
+            resultNotice = when {
+                complete -> ResultNotice("Moved to Private Space", "${pending.album.name} is encrypted and every original was removed.")
+                approved -> ResultNotice("Some originals are still in your gallery",
+                    "${pending.album.name} is safely encrypted in Private Space, but $keptCount of ${pending.totalSourceCount} originals " +
+                        "are still in the gallery, so the album still shows there." +
+                        (if (pending.keptNames.isNotEmpty()) " Still there: ${namesText(pending.keptNames, maxOf(pending.keptNames.size, pending.directKept))}." else "") +
+                        " You can delete them yourself; the encrypted copies are already checked.")
+                else -> ResultNotice("Originals were kept",
+                    "${pending.album.name} is encrypted in Private Space, but Android's request to remove the originals wasn't approved, " +
+                        "so all of them are still in your gallery. You can delete them yourself; the encrypted copies are already checked.")
             }
             refresh()
         }
@@ -780,6 +819,8 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                                 Triple(LumoraOnlyFolders.repairHidden(context, hiddenFolders), LumoraOnlyFolders.repairUnlisted(context),
                                     LumoraOnlyFolders.mergeSplitRestores(context))
                             }
+                            val albumsNow = allAlbums
+                            duplicateMatches = withContext(Dispatchers.IO) { runCatching { DuplicateAlbums.find(context, albumsNow) }.getOrDefault(emptyList()) }
                             toast(when {
                                 hidden == 0 && listed == 0 && merged == 0 -> "Nothing needed repairing."
                                 else -> listOfNotNull(
@@ -957,6 +998,56 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             onDelete = { photo -> binItems.firstOrNull { it.key == photo.key }?.let { runBin(binAction(BinAction.Kind.DeleteForever, listOf(it))) } },
             deleteForever = true, onClose = { binViewerKey = null })
     }
+    if (duplicateMatches.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { if (duplicateProgress == null) duplicateMatches = emptyList() },
+            title = { Text(if (duplicateMatches.size == 1) "An album is a copy of another" else "${duplicateMatches.size} albums are copies of others") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Every photo and video in these albums is also in the other album, with the same name and size. " +
+                        "Lumora checks each file byte for byte before anything moves, and only the copies go to Recently deleted.",
+                        color = LumoraColors.TextSecondary, fontSize = 13.sp)
+                    duplicateMatches.forEach { match ->
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(LumoraColors.Surface).padding(12.dp)) {
+                            Text("${match.extra.name}: ${itemsText(match.pairs.size)}", color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium)
+                            Text("Copy of ${match.kept.name}. Copies are in ${match.extra.relativePath.ifBlank { match.extra.folderPath }.trim('/')}; " +
+                                "${match.kept.name} stays as it is.", color = LumoraColors.TextMuted, fontSize = 12.sp)
+                            TextButton(enabled = duplicateProgress == null, contentPadding = PaddingValues(0.dp), onClick = {
+                                scope.launch {
+                                    duplicateProgress = "Checking ${match.extra.name}…"
+                                    val same = withContext(Dispatchers.IO) {
+                                        DuplicateAlbums.verified(context, match) { done, total -> duplicateProgress = "Checking ${done + 1} of $total" }
+                                    }
+                                    duplicateProgress = null
+                                    duplicateMatches = emptyList()
+                                    val differ = match.pairs.size - same.size
+                                    if (same.isEmpty()) {
+                                        resultNotice = ResultNotice("Nothing moved", "None of the files in ${match.extra.name} matched ${match.kept.name} byte for byte, so Lumora left both albums alone.")
+                                    } else {
+                                        if (differ > 0) toast("${itemsText(differ)} in ${match.extra.name} weren't exact copies and stay where they are.")
+                                        // Android (or Lumora, for a hidden album) asks before anything goes to Recently deleted.
+                                        deleteFromGallery(same)
+                                    }
+                                }
+                            }) { Text("Move copies to Recently deleted") }
+                        }
+                    }
+                    duplicateProgress?.let { Text(it, color = LumoraColors.TextSecondary, fontSize = 12.sp) }
+                }
+            },
+            confirmButton = { TextButton(enabled = duplicateProgress == null, onClick = { duplicateMatches = emptyList() }) { Text("Not now") } }
+        )
+    }
+
+    resultNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = { resultNotice = null },
+            title = { Text(notice.title) },
+            text = { Text(notice.text) },
+            confirmButton = { TextButton(onClick = { resultNotice = null }) { Text("OK") } }
+        )
+    }
+
     confirmBin?.let { action ->
         val n = action.total
         val permanent = action.kind == BinAction.Kind.DeleteForever || action.kind == BinAction.Kind.Purge ||
@@ -1068,25 +1159,29 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                                             android.provider.MediaStore.createDeleteRequest(context.contentResolver, safeMediaUris)
                                         }
                                         pendingEncryptedMove = PendingEncryptedMove(
-                                            album, safeMediaUris, allMediaUris, allSources.size, outcome.deleted, outcome.kept
+                                            album, safeMediaUris, allMediaUris, allSources.size, outcome.deleted, outcome.kept, outcome.keptNames
                                         )
                                         encryptAlbumCandidate = null
                                         encryptedDeleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
                                     } else {
                                         val complete = outcome.kept == 0 && outcome.deleted == allSources.size
-                                        if (complete && album.kind == AlbumSummary.Kind.Lumora) {
-                                            val sourceId = album.key.removePrefix("lumora:")
-                                            updateLibrary { it.deleteAlbum(sourceId) }
-                                            pinned.remove(album.key)
-                                            preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
-                                        }
-                                        toast(if (complete) "${result.album.itemCount} items encrypted and originals removed."
-                                            else "${result.album.itemCount} items encrypted. ${allSources.size - outcome.deleted} originals were kept because Android or the source provider blocked deletion.")
+                                        if (complete) finishEncryptedMove(album)
+                                        val keptCount = allSources.size - outcome.deleted
+                                        resultNotice = if (complete) ResultNotice("Moved to Private Space",
+                                            "${result.album.itemCount} items are encrypted and every original was removed.")
+                                        else ResultNotice("Some originals are still in your gallery",
+                                            "${album.name} is safely encrypted in Private Space, but $keptCount of ${allSources.size} originals " +
+                                                "couldn't be removed, so the album still shows in your gallery." +
+                                                (if (outcome.keptNames.isNotEmpty()) " Still there: ${namesText(outcome.keptNames, keptCount)}." else "") +
+                                                (if (album.kind == AlbumSummary.Kind.LumoraOnly && !LumoraOnlyFolders.hasAllFilesAccess())
+                                                    " Hidden albums need All files access for Lumora to remove them." else "") +
+                                                " You can delete them yourself; the encrypted copies are already checked.")
                                         encryptAlbumCandidate = null
                                         refresh()
                                     }
                                 } catch (error: Throwable) {
-                                    toast(error.message ?: "Encryption failed. Originals were not changed.")
+                                    resultNotice = ResultNotice("Couldn't move to Private Space",
+                                        (error.message ?: "Encryption failed.") + " Your originals weren't changed.")
                                     encryptAlbumCandidate = null
                                 } finally { encryptProgress = null }
                             }
@@ -2237,8 +2332,8 @@ private fun SettingsScreen(
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Album empty, split in two, or hidden album still showing?", color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium)
-                    Text("Fixes how Android lists your albums, so hidden ones drop out of other galleries, unhidden ones come back, and albums moved out of Private Space in two parts become one. Nothing is deleted.",
+                    Text("Album empty, split in two, doubled, or hidden album still showing?", color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium)
+                    Text("Fixes how Android lists your albums, so hidden ones drop out of other galleries, unhidden ones come back, and albums moved out of Private Space in two parts become one. It also finds albums that are copies of another; their copies go to Recently deleted only if you tap to move them.",
                         color = LumoraColors.TextMuted, fontSize = 12.sp)
                 }
                 TextButton(onClick = onRepair) { Text("Repair") }
