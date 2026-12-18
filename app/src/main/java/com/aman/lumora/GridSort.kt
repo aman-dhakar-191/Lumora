@@ -173,7 +173,8 @@ object PlaceNames {
         val names = clean.map { it.city ?: it.state ?: it.country!! }.distinctBy { it.lowercase() }
         if (names.size > 1) return names.take(2).joinToString(", ")
         val one = clean.first()
-        return listOfNotNull(one.city, one.state ?: one.country).distinctBy { it.lowercase() }.joinToString(", ")
+        val parts = if (one.city != null) listOfNotNull(one.city, one.state ?: one.country) else listOfNotNull(one.state, one.country)
+        return parts.distinctBy { it.lowercase() }.joinToString(", ")
     }
 
     private fun String?.clean() = this?.trim()?.takeIf { it.isNotEmpty() }
