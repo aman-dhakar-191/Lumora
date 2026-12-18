@@ -199,7 +199,8 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     var addToAlbumCount by remember { mutableIntStateOf(0) }
     var newPhoneAlbumFromSelection by remember { mutableStateOf(false) }
     // Phone albums are folders: Copy (the default) leaves the originals where they are.
-    var phoneAlbumMove by remember { mutableStateOf(false) }
+    // Phone albums start on Move (Aman's choice); Android 10 and older can only copy.
+    var phoneAlbumMove by remember { mutableStateOf(PhoneAlbums.canMove) }
     var pendingPhoneTransfer by remember { mutableStateOf<Pair<List<GalleryPhoto>, PhoneAlbums.Target>?>(null) }
     var pendingHiddenRemoval by remember { mutableStateOf<Pair<PhoneAlbums.Result, PhoneAlbums.Target>?>(null) }
     var transferProgress by remember { mutableStateOf<String?>(null) }
@@ -997,7 +998,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             lumoraAlbums = visibleLumoraAlbums.filter { it.key !in pinned },
             phoneAlbums = visibleDeviceAlbums.filter { it.key !in pinned && pickerCanAdd(it, lib) },
             canMove = PhoneAlbums.canMove,
-            move = phoneAlbumMove,
+            move = phoneAlbumMove && PhoneAlbums.canMove,
             onMoveChange = { phoneAlbumMove = it },
             onClose = { showAddToAlbum = false },
             onNewLumoraAlbum = { showAddToAlbum = false; newAlbumFromSelection = true },
