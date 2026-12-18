@@ -441,7 +441,7 @@ class LumoraAgentTools : AgentToolService() {
                         "Call again with from_seconds ${stoppedAt / 1000} for the rest.")
                 }
             },
-            listOf(ToolResult.File(clip.bytes, "video/mp4", "lumora://video/${item.id}/clip?from=${clip.startMs}")),
+            listOf(ToolResult.File(clip.bytes, "video/mp4", "lumora://video/${item.id}/clip.mp4?from=${AgentVideo.clock(clip.startMs, true)}&to=${AgentVideo.clock(stoppedAt, true)}")),
             maxBytes = AgentTools.resultLimitBytes())
     }
 
@@ -482,7 +482,7 @@ class LumoraAgentTools : AgentToolService() {
                         "Call again with from_seconds ${stoppedAt / 1000} for the rest.")
                 }
             },
-            listOf(ToolResult.File(audio.bytes, audio.mimeType, "lumora://video/${item.id}/audio.m4a?from=${audio.startMs}")),
+            listOf(ToolResult.File(audio.bytes, audio.mimeType, "lumora://video/${item.id}/audio.m4a?from=${AgentVideo.clock(audio.startMs, true)}&to=${AgentVideo.clock(stoppedAt, true)}")),
             maxBytes = AgentTools.resultLimitBytes())
     }
 
