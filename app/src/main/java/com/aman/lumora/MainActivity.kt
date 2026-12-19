@@ -262,6 +262,13 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         }
     }
     var albumSort by remember { mutableStateOf(preferences.getString("album_sort", "Name A–Z") ?: "Name A–Z") }
+    // Covers the owner picked, album key to item key. Private Space albums keep theirs in Private Space.
+    val albumCovers = remember { mutableStateMapOf<String, String>().apply { putAll(AlbumCovers.all(context)) } }
+    var coverPickerKey by remember { mutableStateOf<String?>(null) }
+    fun setAlbumCover(albumKey: String, itemKey: String?) {
+        if (itemKey == null) albumCovers.remove(albumKey) else albumCovers[albumKey] = itemKey
+        AlbumCovers.set(context, albumKey, itemKey)
+    }
 
     val permissions = remember {
         when {
@@ -328,6 +335,8 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         }
         pinned.remove(album.key)
         preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
+        // Nothing about an album that went into Private Space stays in the gallery's settings.
+        setAlbumCover(album.key, null)
     }
     // An AI agent changed Lumora's albums (Settings > AI agents): reload them so the app doesn't save over the change.
     LaunchedEffect(Unit) {
@@ -409,7 +418,8 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     // ---- Derived album data -------------------------------------------------------------------
     val lib = library ?: Library()
     val photoByKey = remember(photos) { photos.associateBy { it.key } }
-    val deviceAlbums = remember(photos, lib.lumoraOnly) {
+    val coverChoices = albumCovers.toMap()
+    val deviceAlbumsBase = remember(photos, lib.lumoraOnly) {
         val lumoraOnlyKeys = lib.lumoraOnly.map { it.key }.toSet()
         photos.groupBy { it.albumKey }.map { (key, items) ->
             AlbumSummary(key, items.first().albumName, items,
@@ -417,9 +427,11 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 relativePath = items.first().relativePath, volume = items.first().volume)
         }
     }
-    val lumoraAlbums = remember(photoByKey, lib.albums) {
+    val lumoraAlbumsBase = remember(photoByKey, lib.albums) {
         lib.albums.map { album -> AlbumSummary(album.key, album.name, album.items.mapNotNull { photoByKey[it] }, AlbumSummary.Kind.Lumora) }
     }
+    val deviceAlbums = remember(deviceAlbumsBase, coverChoices) { deviceAlbumsBase.map { it.copy(coverKey = coverChoices[it.key]) } }
+    val lumoraAlbums = remember(lumoraAlbumsBase, coverChoices) { lumoraAlbumsBase.map { it.copy(coverKey = coverChoices[it.key]) } }
     val allAlbums = deviceAlbums + lumoraAlbums
     val visibleDeviceAlbums = deviceAlbums.sortedWith(
         compareByDescending<AlbumSummary> { it.key in pinned }.then(
@@ -929,6 +941,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     onRename = { album -> renameAlbum = lib.albums.firstOrNull { it.key == album.key } },
                     onDelete = { album -> deleteAlbum = lib.albums.firstOrNull { it.key == album.key } },
                     onEncrypt = { album -> encryptAlbumCandidate = album },
+                    onChangeCover = { album -> coverPickerKey = album.key },
                     onLumoraOnly = { album ->
                         if (Build.VERSION.SDK_INT < 29 || album.folderPath.isBlank()) toast("This album's folder can't be hidden on this phone.")
                         else if (LumoraOnlyFolders.hasAllFilesAccess()) hideAlbum(album) { LumoraOnlyFolders.enableDirect(context, album) }
@@ -1003,8 +1016,36 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         }
     }
 
-    viewer?.let { (list, key) -> PhotoViewer(list, key, dragToCloseDirection = photoDismissDirection, locator = thumbnailLocator, animate = motion.photos,
-        onDelete = { photo -> deleteFromGallery(listOf(photo)) }, onClose = { viewer = null }) }
+    viewer?.let { (list, key) ->
+        // Opened from an album: any of its items can become the album's cover.
+        val coverAlbum = openAlbum?.takeIf { tab == Tab.Albums }
+        val coverAlbumKeys = remember(coverAlbum) { coverAlbum?.photos?.map { it.key }?.toSet().orEmpty() }
+        PhotoViewer(list, key, dragToCloseDirection = photoDismissDirection, locator = thumbnailLocator, animate = motion.photos,
+            onDelete = { photo -> deleteFromGallery(listOf(photo)) },
+            onSetCover = if (coverAlbum == null) null else ({ photo ->
+                setAlbumCover(coverAlbum.key, photo.key)
+                toast("Album cover set for ${coverAlbum.name}.")
+            }),
+            canSetCover = { it.key in coverAlbumKeys },
+            onClose = { viewer = null })
+    }
+    coverPickerKey?.let { albumKey ->
+        val album = allAlbums.firstOrNull { it.key == albumKey }
+        if (album == null) LaunchedEffect(albumKey) { coverPickerKey = null }
+        else {
+            val items = remember(album, gridRank) { inGridOrder(album.photos) }
+            CoverPickerScreen(album.name, items, keyOf = { it.key }, nameOf = { it.name },
+                currentKey = album.cover?.key, chosen = album.hasChosenCover,
+                onPick = { photo -> setAlbumCover(album.key, photo.key); coverPickerKey = null; toast("Album cover set for ${album.name}.") },
+                onUseDefault = { setAlbumCover(album.key, null); coverPickerKey = null; toast("${album.name} uses its usual cover again.") },
+                onClose = { coverPickerKey = null }) { photo ->
+                Box(Modifier.fillMaxSize()) {
+                    AsyncImage(photo.uri, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    if (photo.isVideo) VideoDurationBadge(rememberVideoDuration(photo), Modifier.align(Alignment.BottomEnd).padding(6.dp))
+                }
+            }
+        }
+    }
     binViewerKey?.takeIf { binItems.isNotEmpty() }?.let { key ->
         PhotoViewer(binItems.map { it.asPhoto() }, key, dragToCloseDirection = photoDismissDirection, animate = motion.photos,
             canShare = false,
@@ -1618,7 +1659,7 @@ internal fun PickerSectionHeader(title: String, subtitle: String) {
 private fun PickerAlbumTile(album: AlbumSummary, pinned: Boolean = false, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface).clickable(onClick = onClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
-            val cover = album.photos.firstOrNull()
+            val cover = album.cover
             if (cover != null) AsyncImage(cover.uri, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             else Icon(Icons.Rounded.PhotoAlbum, null, tint = LumoraColors.TextMuted, modifier = Modifier.size(32.dp))
         }
@@ -1761,7 +1802,7 @@ private fun HomeShortcutCard(
 private fun HomeAlbumCard(album: AlbumSummary, onOpen: () -> Unit, onTogglePin: () -> Unit) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(LumoraColors.Surface).clickable(onClick = onOpen)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1.08f).background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
-            val cover = album.photos.firstOrNull()
+            val cover = album.cover
             if (cover != null) AsyncImage(cover.uri, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             else Icon(Icons.Rounded.PhotoAlbum, null, tint = LumoraColors.TextMuted, modifier = Modifier.size(36.dp))
             IconButton(onClick = onTogglePin, modifier = Modifier.align(Alignment.TopEnd)) {
@@ -1933,6 +1974,7 @@ private fun AlbumsScreen(
     onRename: (AlbumSummary) -> Unit,
     onDelete: (AlbumSummary) -> Unit,
     onEncrypt: (AlbumSummary) -> Unit,
+    onChangeCover: (AlbumSummary) -> Unit,
     onLumoraOnly: (AlbumSummary) -> Unit,
     onShowEverywhere: (AlbumSummary) -> Unit,
     pullMotion: Boolean,
@@ -2023,7 +2065,7 @@ private fun AlbumsScreen(
                 }
             }
             items(lumoraAlbums, key = { it.key }) { album ->
-                AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onEncrypt, onLumoraOnly, onShowEverywhere)
+                AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onEncrypt, onChangeCover, onLumoraOnly, onShowEverywhere)
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 SectionLabel("On this device", Modifier.padding(top = 8.dp)) { SortButton(albumSort, onSort) }
@@ -2032,7 +2074,7 @@ private fun AlbumsScreen(
                 EmptyState(loading, "No albums found", Modifier.height(220.dp))
             }
             items(deviceAlbums, key = { it.key }) { album ->
-                AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onEncrypt, onLumoraOnly, onShowEverywhere)
+                AlbumRow(album, album.key in pinned, onOpen, onTogglePin, onRename, onDelete, onEncrypt, onChangeCover, onLumoraOnly, onShowEverywhere)
             }
         }
         val showing by remember { derivedStateOf { pull.value > 0.01f } }
@@ -2152,6 +2194,7 @@ private fun AlbumRow(
     onRename: (AlbumSummary) -> Unit,
     onDelete: (AlbumSummary) -> Unit,
     onEncrypt: (AlbumSummary) -> Unit,
+    onChangeCover: (AlbumSummary) -> Unit,
     onLumoraOnly: (AlbumSummary) -> Unit,
     onShowEverywhere: (AlbumSummary) -> Unit
 ) {
@@ -2161,7 +2204,7 @@ private fun AlbumRow(
         Box(Modifier.fillMaxWidth().aspectRatio(1.15f)
             .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
             .background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
-            val cover = album.photos.firstOrNull()
+            val cover = album.cover
             if (cover != null) AsyncImage(cover.uri, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             else Icon(Icons.Rounded.PhotoAlbum, null, tint = LumoraColors.TextMuted, modifier = Modifier.size(42.dp))
             Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) {
@@ -2172,6 +2215,9 @@ private fun AlbumRow(
                     DropdownMenuItem(text = { Text(if (isPinned) "Unpin album" else "Pin album") },
                         leadingIcon = { Icon(Icons.Rounded.PushPin, null, tint = LumoraColors.Accent) },
                         onClick = { menu = false; onTogglePin(album) })
+                    if (album.photos.isNotEmpty()) DropdownMenuItem(text = { Text("Change cover") },
+                        leadingIcon = { Icon(Icons.Rounded.Wallpaper, null, tint = LumoraColors.Accent) },
+                        onClick = { menu = false; onChangeCover(album) })
                     when (album.kind) {
                         AlbumSummary.Kind.Device -> DropdownMenuItem(text = { Text("Hide album") },
                             leadingIcon = { Icon(Icons.Rounded.VisibilityOff, null, tint = LumoraColors.Accent) },

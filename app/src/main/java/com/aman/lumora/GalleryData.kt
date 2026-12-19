@@ -68,10 +68,16 @@ data class AlbumSummary(
     val folderPath: String = "",
     /** For a phone album: its folder with the case kept, e.g. `DCIM/Camera`. */
     val relativePath: String = "",
-    val volume: String = ""
+    val volume: String = "",
+    /** The item the owner chose as cover; null, or no longer in the album, means the usual cover. */
+    val coverKey: String? = null
 ) {
     enum class Kind { Device, LumoraOnly, Lumora }
     val lastUpdated: Long get() = photos.maxOfOrNull { it.dateSeconds } ?: 0L
+    /** The chosen cover while it is still in the album, otherwise the first item. */
+    val cover: GalleryPhoto? get() = coverKey?.let { key -> photos.firstOrNull { it.key == key } } ?: photos.firstOrNull()
+    /** Whether a chosen cover is in use, so the picker can offer going back to the usual one. */
+    val hasChosenCover: Boolean get() = coverKey != null && photos.any { it.key == coverKey }
 }
 
 /** Lumora's own albums and hidden (Lumora-only) folders, saved encrypted on the device. */

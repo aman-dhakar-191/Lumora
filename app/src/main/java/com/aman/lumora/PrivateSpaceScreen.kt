@@ -203,6 +203,8 @@ private sealed interface PrivateView {
     /** Picking normal photos to encrypt; [target] null means "choose the album afterwards". */
     data class Picker(val target: PrivateSpaceStore.Album?) : PrivateView
     data object Settings : PrivateView
+    /** Choosing an encrypted album's cover. */
+    data class Cover(val album: PrivateSpaceStore.Album) : PrivateView
 }
 
 /** What to move out of Private Space: a whole album, or only [itemIds] from it. */
@@ -234,6 +236,8 @@ private fun UnlockedPrivateSpace(
     var hiddenStorageAlbums by remember { mutableStateOf<List<HiddenSpaceStore.Album>>(emptyList()) }
     var deleteHiddenTarget by remember { mutableStateOf<HiddenSpaceStore.Album?>(null) }
     var albums by remember { mutableStateOf<List<PrivateSpaceStore.Album>>(emptyList()) }
+    // Each album's cover item, shown (decrypted in memory) only here inside unlocked Private Space.
+    var covers by remember { mutableStateOf<Map<String, PrivateSpaceStore.Item>>(emptyMap()) }
     var view by remember { mutableStateOf<PrivateView>(PrivateView.Home) }
     var progress by remember { mutableStateOf<String?>(null) }
     var progressFraction by remember { mutableFloatStateOf(0f) }
@@ -250,6 +254,7 @@ private fun UnlockedPrivateSpace(
 
     suspend fun reload() {
         albums = withContext(Dispatchers.IO) { runCatching { store.albums() }.getOrDefault(emptyList()) }
+        covers = withContext(Dispatchers.IO) { runCatching { store.coverItems() }.getOrDefault(emptyMap()) }
         hiddenStorageAlbums = withContext(Dispatchers.IO) { runCatching { hiddenStore.albums() }.getOrDefault(emptyList()) }
     }
 
@@ -510,7 +515,14 @@ private fun UnlockedPrivateSpace(
                 busy = progress != null, progress = progress, progressFraction = progressFraction, notice = notice,
                 onDismissNotice = { notice = null },
                 onAddPhotos = if (addPhotosEnabled) ({ view = PrivateView.Picker(current.album) }) else null,
-                onMoveOut = { ids -> restoreConfirm = MoveOut(current.album, ids) })
+                onMoveOut = { ids -> restoreConfirm = MoveOut(current.album, ids) },
+                onSetCover = { item ->
+                    scope.launch {
+                        withContext(Dispatchers.IO) { runCatching { store.setCover(current.album.id, item.id) } }
+                        reload()
+                        notice = "Album cover set."
+                    }
+                })
             restoreConfirm?.let { target ->
                 MoveOutSheet(target, enabled = progress == null,
                     onDismiss = { restoreConfirm = null },
@@ -537,6 +549,32 @@ private fun UnlockedPrivateSpace(
                         chooseAlbumFor = PendingAdd(picked, fromShare = false)
                     }
                 })
+            return
+        }
+        is PrivateView.Cover -> {
+            val album = current.album
+            var items by remember(album.id) { mutableStateOf<List<PrivateSpaceStore.Item>?>(null) }
+            LaunchedEffect(album.id) { items = withContext(Dispatchers.IO) { runCatching { store.sortedItems(album.id) }.getOrDefault(emptyList()) } }
+            val loaded = items
+            if (loaded == null) Box(Modifier.fillMaxSize().background(LumoraColors.Background), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            else {
+                val coverId = albums.firstOrNull { it.id == album.id }?.coverItemId
+                fun finish(itemId: String?, message: String) {
+                    view = PrivateView.Home
+                    scope.launch {
+                        withContext(Dispatchers.IO) { runCatching { store.setCover(album.id, itemId) } }
+                        reload()
+                        notice = message
+                    }
+                }
+                CoverPickerScreen(album.name, loaded, keyOf = { it.id }, nameOf = { it.name },
+                    currentKey = coverId ?: covers[album.id]?.id, chosen = coverId != null,
+                    onPick = { item -> finish(item.id, "Album cover set for ${album.name}.") },
+                    onUseDefault = { finish(null, "${album.name} shows its newest item as cover again.") },
+                    onClose = { view = PrivateView.Home }) { item ->
+                    EncryptedThumbnail(store, item, Modifier)
+                }
+            }
             return
         }
         PrivateView.Settings -> {
@@ -610,16 +648,21 @@ private fun UnlockedPrivateSpace(
             }
             items(albums, key = { it.id }) { album ->
                 var menu by remember(album.id) { mutableStateOf(false) }
+                val coverItem = covers[album.id]
                 PrivateRow(
                     icon = Icons.Rounded.Folder,
                     title = album.name,
                     subtitle = mediaCountText(album.itemCount - album.videoCount, album.videoCount),
+                    coverContent = if (coverItem == null) null else @Composable { EncryptedThumbnail(store, coverItem, Modifier, showBadge = false) },
                     onClick = { view = PrivateView.Encrypted(album) },
                     onMenu = { menu = true }
                 ) {
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
                             onClick = { menu = false; renameTarget = album })
+                        if (album.itemCount > 0) DropdownMenuItem(text = { Text("Change cover") },
+                            leadingIcon = { Icon(Icons.Rounded.Wallpaper, null) },
+                            onClick = { menu = false; view = PrivateView.Cover(album) })
                         DropdownMenuItem(text = { Text("Move out of Private Space") }, leadingIcon = { Icon(Icons.Rounded.LockOpen, null) },
                             enabled = progress == null, onClick = { menu = false; restoreConfirm = MoveOut(album) })
                         DropdownMenuItem(text = { Text("Delete for good", color = LumoraColors.Danger) },
@@ -760,6 +803,7 @@ private fun PrivateRow(
     title: String,
     subtitle: String,
     cover: Uri? = null,
+    coverContent: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
     onMenu: () -> Unit,
     menu: @Composable () -> Unit
@@ -767,8 +811,11 @@ private fun PrivateRow(
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface).clickable(onClick = onClick)
         .padding(start = 12.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
-            if (cover != null) AsyncImage(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            else Icon(icon, null, tint = LumoraColors.Accent)
+            when {
+                coverContent != null -> coverContent()
+                cover != null -> AsyncImage(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                else -> Icon(icon, null, tint = LumoraColors.Accent)
+            }
         }
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Text(title, color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -842,7 +889,8 @@ private fun EncryptedAlbumView(
     notice: String?,
     onDismissNotice: () -> Unit,
     onAddPhotos: (() -> Unit)?,
-    onMoveOut: (Set<String>) -> Unit
+    onMoveOut: (Set<String>) -> Unit,
+    onSetCover: (PrivateSpaceStore.Item) -> Unit
 ) {
     val context = LocalContext.current
     var items by remember { mutableStateOf<List<PrivateSpaceStore.Item>?>(null) }
@@ -880,6 +928,7 @@ private fun EncryptedAlbumView(
     if (list != null && openIndex in list.indices) {
         EncryptedViewer(store, list, openIndex, locator,
             onMoveOut = { item -> openIndex = -1; onMoveOut(setOf(item.id)) },
+            onSetCover = onSetCover,
             onClose = { openIndex = -1 })
     }
     BackHandler(onBack = { if (selected.isNotEmpty()) selected.clear() else onBack() })
@@ -964,7 +1013,7 @@ private fun EncryptedAlbumView(
 }
 
 @Composable
-private fun EncryptedThumbnail(store: PrivateSpaceStore, item: PrivateSpaceStore.Item, modifier: Modifier) {
+private fun EncryptedThumbnail(store: PrivateSpaceStore, item: PrivateSpaceStore.Item, modifier: Modifier, showBadge: Boolean = true) {
     val context = LocalContext.current
     var bitmap by remember(item.id) { mutableStateOf(PrivateThumbnails.cache.get(item.id)) }
     var failed by remember(item.id) { mutableStateOf(false) }
@@ -983,7 +1032,7 @@ private fun EncryptedThumbnail(store: PrivateSpaceStore, item: PrivateSpaceStore
             failed -> Icon(if (item.isVideo) Icons.Rounded.Movie else Icons.Rounded.BrokenImage, null, tint = LumoraColors.TextMuted)
             else -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         }
-        if (item.isVideo) {
+        if (item.isVideo && showBadge) {
             VideoDurationBadge(if (bitmap != null) PrivateThumbnails.durations[item.id] ?: 0L else 0L,
                 Modifier.align(Alignment.BottomEnd).padding(5.dp))
         }
@@ -1027,6 +1076,7 @@ private fun EncryptedViewer(
     startIndex: Int,
     locator: ThumbnailLocator,
     onMoveOut: (PrivateSpaceStore.Item) -> Unit,
+    onSetCover: (PrivateSpaceStore.Item) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1051,6 +1101,7 @@ private fun EncryptedViewer(
         video = { item, active -> EncryptedVideoPlayer(store, item, active) },
         dragToCloseDirection = prefs.dismissDirection, locator = locator, animate = prefs.animate,
         onMoveOut = onMoveOut,
+        onSetCover = onSetCover,
         onClose = onClose
     )
 }

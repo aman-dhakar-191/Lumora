@@ -31,7 +31,12 @@ import javax.crypto.spec.GCMParameterSpec
  * no plaintext copy is written. Files from Lumora 1.x are upgraded in place after unlock.
  */
 class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWrapper = KeystoreKeyWrapper.shared) {
-    data class Album(val id: String, val name: String, val itemCount: Int, val videoCount: Int, val importedAt: Long, val sourceLumoraAlbumId: String? = null)
+    data class Album(
+        val id: String, val name: String, val itemCount: Int, val videoCount: Int, val importedAt: Long,
+        val sourceLumoraAlbumId: String? = null,
+        /** The item the owner chose as cover, while it is still in the album; null means the newest item. */
+        val coverItemId: String? = null
+    )
 
     data class Item(
         val id: String,
@@ -77,19 +82,45 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
 
     fun albums(): List<Album> = readIndex().optJSONArray("albums").objects().map { item ->
         val photos = item.optJSONArray("photos").objects()
+        val coverId = item.optString("coverId").takeIf { id -> id.isNotBlank() && photos.any { it.optString("id") == id } }
         Album(item.getString("id"), item.getString("name"), photos.size,
             photos.count { isVideoName(it.optString("name")) }, item.optLong("importedAt"),
-            item.optString("sourceLumoraAlbumId").takeIf { it.isNotBlank() })
+            item.optString("sourceLumoraAlbumId").takeIf { it.isNotBlank() }, coverId)
     }.sortedByDescending { it.importedAt }
 
     fun items(albumId: String): List<Item> {
         val album = readIndex().optJSONArray("albums").objects().firstOrNull { it.optString("id") == albumId } ?: return emptyList()
-        return album.optJSONArray("photos").objects().mapNotNull { item ->
-            val file = File(root, item.optString("storedName"))
-            if (!file.isFile) null else Item(item.getString("id"), albumId, item.getString("name"),
-                item.optString("relativePath"), file, isVideoName(item.getString("name")),
-                item.optString("sha256").takeIf { it.isNotBlank() }, item.optString("originPath"), item.optLong("size"), item.optLong("date"))
-        }
+        return album.optJSONArray("photos").objects().mapNotNull { item -> itemFrom(albumId, item) }
+    }
+
+    private fun itemFrom(albumId: String, item: JSONObject): Item? {
+        val file = File(root, item.optString("storedName"))
+        return if (!file.isFile) null else Item(item.getString("id"), albumId, item.getString("name"),
+            item.optString("relativePath"), file, isVideoName(item.getString("name")),
+            item.optString("sha256").takeIf { it.isNotBlank() }, item.optString("originPath"), item.optLong("size"), item.optLong("date"))
+    }
+
+    /**
+     * Each album's cover, read from the index in one go: the item the owner chose while it is
+     * still there, otherwise the newest item (the first one the album shows).
+     */
+    fun coverItems(): Map<String, Item> = readIndex().optJSONArray("albums").objects().mapNotNull { album ->
+        val albumId = album.getString("id")
+        val photos = album.optJSONArray("photos").objects()
+        val chosen = album.optString("coverId").takeIf { it.isNotBlank() }
+            ?.let { id -> photos.firstOrNull { it.optString("id") == id } }?.let { itemFrom(albumId, it) }
+        val cover = chosen ?: photos.mapNotNull { itemFrom(albumId, it) }
+            .sortedWith(compareByDescending<Item> { it.dateSeconds }.thenBy { it.name.lowercase() }).firstOrNull()
+        cover?.let { albumId to it }
+    }.toMap()
+
+    /** Makes [itemId] the album's cover, or goes back to the newest item when it is null. Kept in the encrypted index. */
+    @Synchronized
+    fun setCover(albumId: String, itemId: String?) {
+        val index = readIndex()
+        val album = index.optJSONArray("albums").objects().firstOrNull { it.optString("id") == albumId } ?: return
+        if (itemId == null) album.remove("coverId") else album.put("coverId", itemId)
+        writeIndex(index)
     }
 
     /** Newest first, photos and videos together, the same order as the gallery outside. */
