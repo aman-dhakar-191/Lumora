@@ -32,7 +32,8 @@ class LumoraAgentTools : AgentToolService() {
 
     override fun instructions(): String =
         "Lumora is the user's photo gallery. Ids look like ms:123 (photo) or ms:video:123 (video). Start with " +
-            "find_photos or list_albums, then preview_photos to look at a few. For what happens in a video, use " +
+            "find_photos or list_albums, then preview_photos to look at a few. If you need a photo at full size (to edit it or read " +
+            "fine detail with tools of your own), photo_file sends the original file. For what happens in a video, use " +
             "video_frames (frames with their times on one picture) and video_transcript (the words spoken). If you can open " +
             "files (for example with ffmpeg or Whisper in a sandbox), video_clip sends the video file itself and video_audio " +
             "just its sound, up to 10 MB each. Private and hidden albums are never " +
@@ -43,7 +44,7 @@ class LumoraAgentTools : AgentToolService() {
             "share_to_memorybook (name the MemoryBook album): the phone doesn't ask again for them, except that Android may ask to confirm Trash."
 
     override fun tools(): List<AgentTool> = listOf(
-        findPhotos, listAlbums, photoDetails, previewPhotos, videoFrames, videoClip, videoAudio, videoTranscript, onThisDay, photoLocation, findClutter, listTrash,
+        findPhotos, listAlbums, photoDetails, previewPhotos, photoFile, videoFrames, videoClip, videoAudio, videoTranscript, onThisDay, photoLocation, findClutter, listTrash,
         indexPhotos, createAlbum, addToAlbum, removeFromAlbum, moveToTrash, restoreFromTrash, setFavourite,
         setWallpaper, shareToWhatsApp, listMemoryBookAlbums, shareToMemoryBook,
     )
@@ -316,7 +317,8 @@ class LumoraAgentTools : AgentToolService() {
         name = "preview_photos",
         title = "Preview photos",
         description = "Shows you small pictures of up to 4 photos or videos (one frame for a video), so you can describe " +
-            "them or help the user pick. Use small (384 px) unless detail matters. For what happens in a video, use video_frames.",
+            "them or help the user pick. Use small (384 px) unless detail matters. For the full-size original, use photo_file. " +
+            "For what happens in a video, use video_frames.",
         inputSchema = schema {
             string("ids_csv", "Ids from find_photos, separated by commas (at most 4)", required = true)
             string("size", "small (384 px, default) or medium (768 px)")
@@ -343,6 +345,45 @@ class LumoraAgentTools : AgentToolService() {
             if (missing.isNotEmpty()) put("notFound", JSONArray(missing))
             if (failed.length() > 0) put("noPreview", failed)
         }, images)
+    }
+
+    private val photoFile = AgentTool(
+        name = "photo_file",
+        title = "Get a photo file",
+        description = "Sends one photo's own file at full size as an embedded resource, without its location data. Use " +
+            "it only when you need the original, for example to edit it or make a video with tools of your own (Pillow, " +
+            "ffmpeg) or to read fine detail; to look at photos, preview_photos is far smaller. Through Agent Bridge 0.14.0 " +
+            "or later it can be up to 10 MB; older agent apps get a smaller copy. \"original\": true means the picture is " +
+            "the phone's file untouched; false means Lumora saved it again as a JPEG (a HEIC with a location, or a file too " +
+            "big to send), and width and height give its size.",
+        inputSchema = schema {
+            string("id", "A photo id from find_photos (like ms:123)", required = true)
+        },
+    ) { args ->
+        needMedia()
+        val id = args.optString("id").trim()
+        require(id.isNotEmpty()) { "id is missing" }
+        val item = resolve(listOf(id)).first.firstOrNull() ?: throw IllegalArgumentException(
+            "No photo with id $id now. Android gives a file a new id when an app moves or saves it again, and deleted " +
+                "files are gone, so search again with find_photos and use the id it gives.",
+        )
+        require(!item.isVideo) { "$id is a video. Use video_clip for the video file." }
+        val limit = AgentTools.resultLimitBytes() - 20_000
+        val f = AgentMedia.photoFile(this, item, limit)
+        val ext = when (f.mimeType.lowercase()) {
+            "image/png" -> "png"; "image/webp" -> "webp"; "image/heic", "image/heif" -> "heic"; "image/gif" -> "gif"; else -> "jpg"
+        }
+        ToolResult.withFiles(JSONObject()
+            .put("photo", itemJson(item))
+            .put("bytes", f.bytes.size)
+            .put("mimeType", f.mimeType)
+            .put("width", f.width)
+            .put("height", f.height)
+            .put("original", f.original)
+            .put("locationRemoved", f.locationRemoved)
+            .apply { f.note?.let { put("note", it) } },
+            listOf(ToolResult.File(f.bytes, f.mimeType, "lumora://photo/${item.id}/original.$ext")),
+            maxBytes = AgentTools.resultLimitBytes())
     }
 
     /** One video agents may see, by id. */
@@ -667,11 +708,19 @@ class LumoraAgentTools : AgentToolService() {
     private val createAlbum = AgentTool(
         name = "create_album",
         title = "Create an album",
-        description = "Creates a Lumora album (it groups photos without moving files) and optionally adds photos to it. " +
-            "Easy to undo: remove_from_album, or delete the album in Lumora.",
+        description = "Creates an album and optionally adds photos to it. where \"lumora\" (default) makes a Lumora album: " +
+            "it groups photos without touching files, but other apps and Android's photo picker don't see it. where " +
+            "\"phone\" makes a real folder (Pictures/<name> by default, or inside parent) that every gallery, app and " +
+            "Android's photo picker lists; it needs ids_csv, because Android only shows a folder once it holds a photo. " +
+            "Photos go into a phone folder as copies by default (originals stay where they are); mode \"move\" moves " +
+            "them instead, and Android may ask the user on the phone to allow it. Ask the user in chat where they want it " +
+            "if they haven't said.",
         inputSchema = schema {
             string("name", "Album name", required = true)
             string("ids_csv", "Photo or video ids to add, separated by commas")
+            string("where", "lumora (default) or phone (a real folder other apps and pickers see)")
+            string("parent", "For where phone: Pictures (default), DCIM, or a folder inside them like Pictures/Edits")
+            string("mode", "For where phone: copy (default, originals stay) or move")
         },
         readOnly = false,
     ) { args ->
@@ -680,24 +729,62 @@ class LumoraAgentTools : AgentToolService() {
         require(name.isNotEmpty()) { "name is empty" }
         val wanted = args.optString("ids_csv").split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         require(wanted.size <= 500) { "At most 500 ids at once" }
+        val where = args.optString("where").trim().lowercase().ifEmpty { "lumora" }
+        require(where == "lumora" || where == "phone") { "where must be lumora or phone" }
         val (found, missing) = if (wanted.isEmpty()) emptyList<AgentItem>() to emptyList() else resolve(wanted)
+        if (where == "phone") {
+            val move = parseMode(args)
+            require(found.isNotEmpty()) {
+                if (wanted.isEmpty()) "A phone album is a folder, and Android only shows it once it holds a photo. Give ids_csv."
+                else "None of those ids are photos Lumora can see."
+            }
+            val target = AgentPhoneAlbums.newTarget(args.optString("parent"), name, AgentMedia.hiddenFolders(AgentMedia.library(this)))
+            return@AgentTool phoneOutcome(AgentPhoneAlbums.put(this, found, target, move), target, missing)
+        }
         var albumKey = ""
         saveLibrary { lib ->
             val (next, album) = lib.createAlbum(name, found.map { it.id })
             albumKey = album.key
             next
         }
-        ToolResult.json(JSONObject().put("id", albumKey).put("name", name).put("added", found.size)
+        ToolResult.json(JSONObject().put("id", albumKey).put("name", name).put("where", "lumora").put("added", found.size)
             .apply { if (missing.isNotEmpty()) put("notFound", JSONArray(missing)) })
+    }
+
+    private fun parseMode(args: JSONObject): Boolean {
+        val mode = args.optString("mode").trim().lowercase().ifEmpty { "copy" }
+        require(mode == "copy" || mode == "move") { "mode must be copy or move" }
+        return mode == "move"
+    }
+
+    private fun phoneOutcome(o: AgentPhoneAlbums.Outcome, target: com.aman.lumora.PhoneAlbums.Target, missing: List<String>): ToolResult {
+        val base = JSONObject().put("name", target.name).put("where", "phone").put("folder", target.relativePath)
+            .apply { if (missing.isNotEmpty()) put("notFound", JSONArray(missing)) }
+        return when (o) {
+            is AgentPhoneAlbums.Outcome.Failed -> ToolResult.error(o.message)
+            is AgentPhoneAlbums.Outcome.AskedOnPhone -> ToolResult.json(base.put("waitingOnPhone", true).put("note", o.note))
+            is AgentPhoneAlbums.Outcome.Done -> {
+                AgentPhoneAlbums.idOf(this, target.relativePath)?.let { base.put("id", it) }
+                ToolResult.json(base.put("added", o.result.done).put("note", o.summary).apply {
+                    if (o.result.skipped > 0) put("alreadyThere", o.result.skipped)
+                    if (o.result.copiedInstead > 0) put("copiedInstead", o.result.copiedInstead)
+                    if (o.result.failedKeys.isNotEmpty()) put("failed", JSONArray(o.result.failedKeys))
+                })
+            }
+        }
     }
 
     private val addToAlbum = AgentTool(
         name = "add_to_album",
         title = "Add to an album",
-        description = "Adds photos or videos to a Lumora album (id from list_albums, starting lumora:). Files don't move.",
+        description = "Adds photos or videos to an album from list_albums or create_album. A Lumora album (id starting " +
+            "lumora:) only groups them; files don't move. A phone album (id starting device:) is a real folder: photos go " +
+            "in as copies by default, or mode \"move\" moves them (Android may ask the user on the phone). Folders " +
+            "outside Pictures, DCIM and Movies may need All files access.",
         inputSchema = schema {
-            string("album_id", "A Lumora album id from list_albums or create_album", required = true)
+            string("album_id", "An album id from list_albums or create_album", required = true)
             string("ids_csv", "Photo or video ids, separated by commas", required = true)
+            string("mode", "For a phone album: copy (default, originals stay) or move")
         },
         readOnly = false,
     ) { args -> changeAlbum(args, add = true) }
@@ -720,11 +807,17 @@ class LumoraAgentTools : AgentToolService() {
         require(wanted.isNotEmpty()) { "ids_csv is empty" }
         require(wanted.size <= 500) { "At most 500 ids at once" }
         val library = AgentMedia.library(this)
+        if (albumId.startsWith("device:")) {
+            if (!add) return ToolResult.error("Phone albums are folders; to take a photo out, move it elsewhere in Lumora or use move_to_trash.")
+            val move = parseMode(args)
+            val target = AgentPhoneAlbums.existingTarget(albumId, AgentMedia.all(this, library))
+                ?: return ToolResult.error("No phone album with id $albumId that agents can see. Use list_albums.")
+            val (found, missing) = resolve(wanted)
+            if (found.isEmpty()) return ToolResult.error("None of those ids are photos Lumora can see.")
+            return phoneOutcome(AgentPhoneAlbums.put(this, found, target, move), target, missing)
+        }
         val album = library.albums.firstOrNull { it.key == albumId }
-            ?: return ToolResult.error(
-                if (albumId.startsWith("device:")) "Phone albums are folders; Lumora's tools only add to Lumora albums. Use create_album."
-                else "No Lumora album with id $albumId",
-            )
+            ?: return ToolResult.error("No Lumora album with id $albumId")
         val (found, missing) = resolve(wanted)
         val keys = found.map { it.id }
         saveLibrary { lib -> if (add) lib.addTo(album.id, keys) else lib.removeFrom(album.id, keys) }

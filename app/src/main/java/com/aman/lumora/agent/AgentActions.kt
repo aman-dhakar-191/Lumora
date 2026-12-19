@@ -318,7 +318,7 @@ object AgentActions {
     // ---------------------------------------------------------------- Notifications
 
     /** Why Lumora can't post its notification, or null when it can. */
-    private fun notificationsBlocked(context: Context): String? {
+    internal fun notificationsBlocked(context: Context): String? {
         val manager = context.getSystemService(NotificationManager::class.java)
             ?: return "Android's notifications aren't available."
         if (!manager.areNotificationsEnabled()) return "Lumora's notifications are off on the phone."
@@ -340,6 +340,9 @@ object AgentActions {
 
     /** Posts a high-priority notification whose tap starts [target]. Callers check [notificationsBlocked] first. */
     @SuppressLint("MissingPermission")
+    /** Posts the "tap to confirm" notification for an Android request (used by phone album moves too). */
+    internal fun postRequest(context: Context, title: String, text: String, target: Intent) = post(context, title, text, target)
+
     private fun post(context: Context, title: String, text: String, target: Intent) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         ensureChannel(manager)
