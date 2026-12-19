@@ -187,7 +187,7 @@ fun loadPhotos(
         MediaStore.MediaColumns.MIME_TYPE,
         MediaStore.MediaColumns.SIZE,
         pathColumn
-    ) + volumeColumn()
+    ) + volumeColumn() + dataColumn(usePath)
     val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"
     val selectionArgs = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString())
     val hiddenPaths = lumoraOnly.map { normalizeFolder(it.folderPath) }.toSet()
@@ -205,6 +205,7 @@ fun loadPhotos(
         val size = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
         val path = cursor.getColumnIndexOrThrow(pathColumn)
         val volume = volumeIndex(cursor)
+        val data = dataIndex(cursor)
         while (cursor.moveToNext()) {
             val rawPath = cursor.getString(path).orEmpty()
             val relative = (if (usePath) rawPath else relativeFromAbsolute(File(rawPath).parent.orEmpty())).trim('/')
@@ -219,7 +220,8 @@ fun loadPhotos(
                 name = cursor.getString(name) ?: "Photo",
                 dateSeconds = if (takenMs > 0) takenMs / 1000 else addedSeconds,
                 albumKey = "device:" + (cursor.getString(bucketId) ?: "unknown"),
-                albumName = cursor.getString(bucketName)?.ifBlank { null } ?: "Other",
+                albumName = withStorageLabel(cursor.getString(bucketName)?.ifBlank { null } ?: "Other",
+                    if (data >= 0) cursor.getString(data) else rawPath),
                 folderPath = folder,
                 isVideo = false,
                 mimeType = cursor.getString(mime) ?: "image/*",
@@ -238,7 +240,7 @@ fun loadPhotos(
         MediaStore.Video.Media.BUCKET_ID, MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
         MediaStore.Video.Media.MIME_TYPE, pathColumn, MediaStore.Video.VideoColumns.DURATION,
         MediaStore.Video.VideoColumns.DATE_TAKEN, MediaStore.MediaColumns.SIZE
-    ) + volumeColumn()
+    ) + volumeColumn() + dataColumn(usePath)
     try {
         context.contentResolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, videoProjection, null, null,
             "${MediaStore.Video.Media.DATE_ADDED} DESC")?.use { cursor ->
@@ -253,6 +255,7 @@ fun loadPhotos(
             val size = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
             val path = cursor.getColumnIndexOrThrow(pathColumn)
             val volume = volumeIndex(cursor)
+            val data = dataIndex(cursor)
             while (cursor.moveToNext()) {
                 val rawPath = cursor.getString(path).orEmpty()
                 val relative = (if (usePath) rawPath else relativeFromAbsolute(File(rawPath).parent.orEmpty())).trim('/')
@@ -265,7 +268,8 @@ fun loadPhotos(
                     name = cursor.getString(name) ?: "Video",
                     dateSeconds = cursor.getLong(added),
                     albumKey = "device:" + (cursor.getString(bucketId) ?: "unknown"),
-                    albumName = cursor.getString(bucketName)?.ifBlank { null } ?: "Other",
+                    albumName = withStorageLabel(cursor.getString(bucketName)?.ifBlank { null } ?: "Other",
+                        if (data >= 0) cursor.getString(data) else rawPath),
                     folderPath = folder,
                     isVideo = true,
                     mimeType = cursor.getString(mime) ?: "video/*",
@@ -293,6 +297,35 @@ fun loadPhotos(
 }
 
 private fun normalizeFolder(path: String) = path.trim('/').lowercase()
+
+/** The full file path, read alongside RELATIVE_PATH so two folders with the same path on different storage can be told apart. */
+@Suppress("DEPRECATION")
+private fun dataColumn(usePath: Boolean): Array<String> = if (usePath) arrayOf(MediaStore.MediaColumns.DATA) else emptyArray()
+
+@Suppress("DEPRECATION")
+private fun dataIndex(cursor: android.database.Cursor): Int = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+
+/**
+ * Names an album the way the phone stores it. A folder kept for a second copy of an app (MIUI's
+ * Dual apps, Samsung's Dual Messenger: another user space such as /storage/emulated/999) or on
+ * an SD card has the same folder path as the main one, so without a label two "WhatsApp Images"
+ * albums look the same.
+ */
+fun withStorageLabel(name: String, absolutePath: String?): String = when (storageLabel(absolutePath)) {
+    null -> name
+    else -> "$name (${storageLabel(absolutePath)})"
+}
+
+internal fun storageLabel(absolutePath: String?): String? {
+    val path = absolutePath ?: return null
+    if (!path.startsWith("/storage/")) return null
+    val user = Regex("^/storage/emulated/(\\d+)/").find(path)?.groupValues?.get(1)
+    return when {
+        user != null -> if (user == "0") null else "Dual apps"
+        path.startsWith("/storage/self/") -> null
+        else -> "SD card"
+    }
+}
 
 /** The volume column exists from Android 10; older phones have one shared volume. */
 private fun volumeColumn(): Array<String> =
