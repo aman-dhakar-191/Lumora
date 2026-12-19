@@ -13,6 +13,16 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
@@ -271,6 +281,8 @@ fun <T> MediaViewer(
     }
 
     val fullscreen = remember { mutableStateOf(false) }
+    // Height of the bottom action bar, so a video's own controls sit just above it.
+    var actionBarPx by remember { mutableIntStateOf(0) }
     Dialog(
         onDismissRequest = ::close,
         properties = DialogProperties(
@@ -309,7 +321,9 @@ fun <T> MediaViewer(
         }
         BackHandler(enabled = fullscreen.value) { fullscreen.value = false }
         LaunchedEffect(pagerState.currentPage) { fullscreen.value = false }
-        CompositionLocalProvider(LocalViewerFullscreen provides fullscreen) {
+        val density = LocalDensity.current
+        val barInset = if (fullscreen.value) 0.dp else with(density) { actionBarPx.toDp() }
+        CompositionLocalProvider(LocalViewerFullscreen provides fullscreen, LocalViewerBottomBar provides barInset) {
         Box(
             Modifier.fillMaxSize()
                 .onGloballyPositioned { coords ->
@@ -463,40 +477,56 @@ fun <T> MediaViewer(
                 val dragFraction = (abs(dragY.value) / (size.height * 0.25f).coerceAtLeast(1f)).coerceIn(0f, 1f)
                 alpha = (reveal.value * (1f - dragFraction)).coerceIn(0f, 1f)
             }) {
+            val current = items[pagerState.currentPage.coerceAtMost(items.lastIndex)]
+            // Back and name sit on a dark fade, so they stay readable over bright photos.
             Row(
                 modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)
-                    .statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Black.copy(alpha = 0.35f), Color.Transparent)))
+                    .statusBarsPadding().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 28.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = ::close) {
                     Icon(Icons.Rounded.ArrowBack, contentDescription = "Close viewer", tint = Color.White)
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(nameOf(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]), color = Color.White,
-                        fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text(nameOf(current), color = Color.White,
+                        fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (items.size > 1) Text("${pagerState.currentPage.coerceAtMost(items.lastIndex) + 1} of ${items.size}",
-                        color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
-                }
-                if (onShare != null) IconButton(onClick = { onShare(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]) }) {
-                    Icon(Icons.Rounded.Share, contentDescription = "Share photo", tint = Color.White)
-                }
-                if (onMemoryBook != null && canMemoryBook(items[pagerState.currentPage.coerceAtMost(items.lastIndex)])) IconButton(
-                    onClick = { onMemoryBook(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]) }) {
-                    Icon(Icons.Rounded.AutoStories, contentDescription = "Add to MemoryBook", tint = Color.White)
-                }
-                if (onMoveOut != null) IconButton(onClick = { onMoveOut(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]) }) {
-                    Icon(Icons.Rounded.LockOpen, contentDescription = "Move out of Private Space", tint = Color.White)
-                }
-                if (onRestore != null) IconButton(onClick = { onRestore(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]) }) {
-                    Icon(Icons.Rounded.RestoreFromTrash, contentDescription = "Restore", tint = Color.White)
-                }
-                if (onDelete != null) IconButton(onClick = { onDelete(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]) }) {
-                    Icon(if (deleteForever) Icons.Rounded.DeleteForever else Icons.Rounded.DeleteOutline,
-                        contentDescription = if (deleteForever) "Delete for good" else "Delete", tint = Color.White)
+                        color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp)
                 }
             }
 
-            if (!isVideo(items[pagerState.currentPage.coerceAtMost(items.lastIndex)])) Text(
+            // Actions sit in a bar of their own at the bottom, with a solid background behind them.
+            val actions = buildList {
+                if (onShare != null) add(ViewerAction(Icons.Rounded.Share, "Share", "Share photo") { onShare(current) })
+                if (onMemoryBook != null && canMemoryBook(current)) add(ViewerAction(Icons.Rounded.AutoStories, "MemoryBook", "Add to MemoryBook") { onMemoryBook(current) })
+                if (onMoveOut != null) add(ViewerAction(Icons.Rounded.LockOpen, "Move out", "Move out of Private Space") { onMoveOut(current) })
+                if (onRestore != null) add(ViewerAction(Icons.Rounded.RestoreFromTrash, "Restore", "Restore") { onRestore(current) })
+                if (onDelete != null) add(if (deleteForever) ViewerAction(Icons.Rounded.DeleteForever, "Delete", "Delete for good") { onDelete(current) }
+                    else ViewerAction(Icons.Rounded.DeleteOutline, "Delete", "Delete") { onDelete(current) })
+            }
+            if (actions.isNotEmpty()) Row(
+                Modifier.fillMaxWidth().align(Alignment.BottomCenter)
+                    .onSizeChanged { actionBarPx = it.height }
+                    .background(ViewerBarColor)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                actions.forEach { action ->
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable(onClick = action.onClick)
+                            .semantics(mergeDescendants = true) { contentDescription = action.description }
+                            .padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(action.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.height(3.dp))
+                        Text(action.label, color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, maxLines = 1)
+                    }
+                }
+            } else if (!isVideo(current)) Text(
                 "Swipe to browse  ·  Pinch to zoom",
                 color = Color.White.copy(alpha = 0.72f),
                 fontSize = 12.sp,
@@ -507,6 +537,18 @@ fun <T> MediaViewer(
         }
     }
 }
+
+/** One button in the viewer's bottom bar. */
+private class ViewerAction(val icon: ImageVector, val label: String, val description: String, val onClick: () -> Unit)
+
+/** The viewer's bottom bar: dark and nearly solid, so its icons read on any photo. */
+private val ViewerBarColor = Color(0xE6101218)
+
+/**
+ * How tall the viewer's bottom action bar is, navigation bar included, or 0 when it isn't showing.
+ * The video player lifts its controls by this much so they don't sit under the bar.
+ */
+val LocalViewerBottomBar = compositionLocalOf { 0.dp }
 
 /** Whether the viewer is showing a video full screen. The video player switches it. */
 val LocalViewerFullscreen = staticCompositionLocalOf<MutableState<Boolean>?> { null }

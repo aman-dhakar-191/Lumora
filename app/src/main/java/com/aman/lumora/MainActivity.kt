@@ -908,6 +908,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     onOpenAll = { showAlbumAllPhotos = true; showAlbumVideos = false; selected.clear(); search = ""; searchOpen = false },
                     onOpenVideos = { showAlbumVideos = true; showAlbumAllPhotos = false; selected.clear(); search = ""; searchOpen = false },
                     binCount = binItems.size,
+                    binVideoCount = binItems.count { it.isVideo },
                     onOpenBin = { showBin = true; showAlbumVideos = false; showAlbumAllPhotos = false; selected.clear(); search = ""; searchOpen = false },
                     onRequestVideoAccess = {
                         if (Build.VERSION.SDK_INT >= 33) videoPermissionLauncher.launch(Manifest.permission.READ_MEDIA_VIDEO)
@@ -1706,9 +1707,9 @@ private fun GalleryHomeScreen(
                 Text("${pinnedAlbums.size + 2}", color = LumoraColors.TextSecondary, fontSize = 12.sp)
             }
         }
-        item { HomeShortcutCard("All photos", photos.size, Icons.Rounded.PhotoLibrary, photos.firstOrNull()?.uri, null, onOpenAll) }
+        item { HomeShortcutCard("All photos", mediaCountText(photos), Icons.Rounded.PhotoLibrary, photos.firstOrNull()?.uri, null, onOpenAll) }
         item {
-            HomeShortcutCard("Videos", videos.size, Icons.Rounded.Videocam, videos.firstOrNull()?.uri,
+            HomeShortcutCard("Videos", mediaCountText(0, videos.size), Icons.Rounded.Videocam, videos.firstOrNull()?.uri,
                 if (videoAccess) null else "Allow access", if (videoAccess) onOpenVideos else onRequestVideoAccess)
         }
         items(pinnedAlbums, key = { "pinned:${it.key}" }) { album ->
@@ -1733,7 +1734,7 @@ private fun GalleryHomeScreen(
 
 @Composable
 private fun HomeShortcutCard(
-    title: String, count: Int, icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String, countText: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
     cover: Uri?, actionLabel: String?, onClick: () -> Unit
 ) {
     Surface(color = LumoraColors.Surface, shape = RoundedCornerShape(18.dp),
@@ -1746,8 +1747,11 @@ private fun HomeShortcutCard(
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
-                Text(title, color = LumoraColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                Text(actionLabel ?: count.toString(), color = LumoraColors.TextSecondary, fontSize = 12.sp)
+                // Two lines, so a longer name like "Recently deleted" shows whole instead of being cut.
+                Text(title, color = LumoraColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 17.sp)
+                Text(actionLabel ?: countText, color = LumoraColors.TextSecondary, fontSize = 12.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
             }
         }
     }
@@ -1766,7 +1770,7 @@ private fun HomeAlbumCard(album: AlbumSummary, onOpen: () -> Unit, onTogglePin: 
         }
         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(album.name, color = LumoraColors.TextPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${album.photos.size} items", color = LumoraColors.TextSecondary, fontSize = 11.sp)
+            Text(mediaCountText(album.photos), color = LumoraColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1914,6 +1918,7 @@ private fun AlbumsScreen(
     onOpenAll: () -> Unit,
     onOpenVideos: () -> Unit,
     binCount: Int,
+    binVideoCount: Int,
     onOpenBin: () -> Unit,
     onRequestVideoAccess: () -> Unit,
     lumoraAlbums: List<AlbumSummary>,
@@ -1992,14 +1997,14 @@ private fun AlbumsScreen(
                     Text("${pinnedAlbums.size + 3}", color = LumoraColors.TextSecondary, fontSize = 12.sp)
                 }
             }
-            item { HomeShortcutCard("All photos", photos.size, Icons.Rounded.PhotoLibrary, photos.firstOrNull()?.uri, null, onOpenAll) }
+            item { HomeShortcutCard("All photos", mediaCountText(photos), Icons.Rounded.PhotoLibrary, photos.firstOrNull()?.uri, null, onOpenAll) }
             item {
                 val videos = remember(photos) { photos.filter { it.isVideo } }
-                HomeShortcutCard("Videos", videos.size, Icons.Rounded.Videocam, videos.firstOrNull()?.uri,
+                HomeShortcutCard("Videos", mediaCountText(0, videos.size), Icons.Rounded.Videocam, videos.firstOrNull()?.uri,
                     if (videoAccess) null else "Allow access", if (videoAccess) onOpenVideos else onRequestVideoAccess)
             }
             // No cover picture: deleted photos shouldn't greet you on the Albums tab.
-            item { HomeShortcutCard("Recently deleted", binCount, Icons.Rounded.DeleteOutline, null, null, onOpenBin) }
+            item { HomeShortcutCard("Recently deleted", mediaCountText(binCount - binVideoCount, binVideoCount), Icons.Rounded.DeleteOutline, null, null, onOpenBin) }
             items(pinnedAlbums, key = { "album-shortcut:${it.key}" }) { album ->
                 HomeAlbumCard(album, onOpen = { onOpen(album) }, onTogglePin = { onTogglePin(album) })
             }
@@ -2198,10 +2203,8 @@ private fun AlbumRow(
                     Icon(Icons.Rounded.PushPin, "Pinned", tint = LumoraColors.Accent, modifier = Modifier.size(13.dp))
                 }
             }
-            val videos = album.photos.count { it.isVideo }
-            val images = album.photos.size - videos
             Text(buildString {
-                append(if (videos == 0) "$images photos" else if (images == 0) "$videos videos" else "$images photos · $videos videos")
+                append(mediaCountText(album.photos))
                 if (album.kind == AlbumSummary.Kind.LumoraOnly) append(" · hidden")
             }, color = LumoraColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
