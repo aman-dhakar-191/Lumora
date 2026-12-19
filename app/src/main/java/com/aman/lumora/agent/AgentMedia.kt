@@ -4,10 +4,13 @@ import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Size
+import androidx.exifinterface.media.ExifInterface
 import com.aman.lumora.Library
 import com.aman.lumora.LibraryStore
 import java.io.ByteArrayOutputStream
@@ -150,13 +153,20 @@ object AgentMedia {
     fun preview(context: Context, item: AgentItem, maxSide: Int = 512, quality: Int = 70): ByteArray? {
         val bitmap: Bitmap = try {
             if (Build.VERSION.SDK_INT >= 29) {
-                context.contentResolver.loadThumbnail(item.uri, Size(maxSide, maxSide), null)
+                val thumb = context.contentResolver.loadThumbnail(item.uri, Size(maxSide, maxSide), null)
+                // Android's thumbnail cache (or a camera's embedded EXIF thumbnail) can be far smaller than asked,
+                // for example 240x320 for a 12 MP photo. Then decode the photo itself at the size asked for.
+                val got = maxOf(thumb.width, thumb.height)
+                val original = maxOf(item.width, item.height)
+                if (!item.isVideo && got < maxSide * 9 / 10 && (original == 0 || original > got)) {
+                    decodeOriented(context, item.uri, maxSide) ?: thumb
+                } else thumb
             } else if (item.isVideo) {
                 @Suppress("DEPRECATION")
                 MediaStore.Video.Thumbnails.getThumbnail(context.contentResolver,
                     ContentUris.parseId(item.uri), MediaStore.Video.Thumbnails.MINI_KIND, null) ?: return null
             } else {
-                decodeSampled(context, item.uri, maxSide) ?: return null
+                decodeOriented(context, item.uri, maxSide) ?: return null
             }
         } catch (_: Exception) {
             return null
@@ -175,13 +185,146 @@ object AgentMedia {
         return Bitmap.createScaledBitmap(b, (b.width * f).toInt().coerceAtLeast(1), (b.height * f).toInt().coerceAtLeast(1), true)
     }
 
-    private fun decodeSampled(context: Context, uri: Uri, maxSide: Int): Bitmap? {
+    /**
+     * Decodes a photo turned the way it was taken (EXIF orientation applied). With [maxSide], it is decoded at the
+     * smallest power-of-two step that is still at least [maxSide] on its longest side; without, at full size.
+     */
+    private fun decodeOriented(context: Context, uri: Uri, maxSide: Int?): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
+        if (maxSide != null && bounds.outWidth > 0) {
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            return try {
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    if (sample > 1) decoder.setTargetSampleSize(sample)
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        val raw = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+        val orientation = try {
+            context.contentResolver.openInputStream(uri)?.use {
+                ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        } catch (_: Exception) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        val m = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> { m.postRotate(90f); m.postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_TRANSVERSE -> { m.postRotate(270f); m.postScale(-1f, 1f) }
+            else -> return raw
+        }
+        return Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+    }
+
+    /** A photo's own file for an agent: [original] when the picture is the phone's file untouched (apart from location). */
+    class PhotoFile(
+        val bytes: ByteArray,
+        val mimeType: String,
+        val width: Int,
+        val height: Int,
+        val original: Boolean,
+        val locationRemoved: Boolean,
+        val note: String?,
+    )
+
+    private val gpsTags = listOf(
+        ExifInterface.TAG_GPS_VERSION_ID, ExifInterface.TAG_GPS_LATITUDE_REF, ExifInterface.TAG_GPS_LATITUDE,
+        ExifInterface.TAG_GPS_LONGITUDE_REF, ExifInterface.TAG_GPS_LONGITUDE, ExifInterface.TAG_GPS_ALTITUDE_REF,
+        ExifInterface.TAG_GPS_ALTITUDE, ExifInterface.TAG_GPS_TIMESTAMP, ExifInterface.TAG_GPS_SATELLITES,
+        ExifInterface.TAG_GPS_STATUS, ExifInterface.TAG_GPS_MEASURE_MODE, ExifInterface.TAG_GPS_DOP,
+        ExifInterface.TAG_GPS_SPEED_REF, ExifInterface.TAG_GPS_SPEED, ExifInterface.TAG_GPS_TRACK_REF,
+        ExifInterface.TAG_GPS_TRACK, ExifInterface.TAG_GPS_IMG_DIRECTION_REF, ExifInterface.TAG_GPS_IMG_DIRECTION,
+        ExifInterface.TAG_GPS_MAP_DATUM, ExifInterface.TAG_GPS_DEST_LATITUDE_REF, ExifInterface.TAG_GPS_DEST_LATITUDE,
+        ExifInterface.TAG_GPS_DEST_LONGITUDE_REF, ExifInterface.TAG_GPS_DEST_LONGITUDE, ExifInterface.TAG_GPS_DEST_BEARING_REF,
+        ExifInterface.TAG_GPS_DEST_BEARING, ExifInterface.TAG_GPS_DEST_DISTANCE_REF, ExifInterface.TAG_GPS_DEST_DISTANCE,
+        ExifInterface.TAG_GPS_PROCESSING_METHOD, ExifInterface.TAG_GPS_AREA_INFORMATION, ExifInterface.TAG_GPS_DATESTAMP,
+        ExifInterface.TAG_GPS_DIFFERENTIAL, ExifInterface.TAG_GPS_H_POSITIONING_ERROR,
+    )
+
+    /**
+     * The photo's own file at full size for an agent, with its GPS location taken out. JPEG, PNG and WebP keep their
+     * picture untouched (only the location tags go). Other formats with a location, and files over [maxBytes], are
+     * saved again as a JPEG at full size, smaller only when even that doesn't fit.
+     */
+    fun photoFile(context: Context, item: AgentItem, maxBytes: Int): PhotoFile {
+        val resolver = context.contentResolver
+        val mime = item.mimeType.lowercase()
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(item.uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        val rotated = try {
+            resolver.openInputStream(item.uri)?.use { ExifInterface(it).rotationDegrees % 180 != 0 } ?: false
+        } catch (_: Exception) {
+            false
+        }
+        val w = if (rotated) bounds.outHeight else bounds.outWidth
+        val h = if (rotated) bounds.outWidth else bounds.outHeight
+
+        if (item.sizeBytes <= maxBytes.toLong()) {
+            val bytes = resolver.openInputStream(item.uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("Lumora couldn't open this photo.")
+            if (bytes.size <= maxBytes) {
+                val hasGps = try {
+                    ExifInterface(bytes.inputStream()).let { e -> gpsTags.any { e.getAttribute(it) != null } }
+                } catch (_: Exception) {
+                    true // Can't tell, so treat it as having a location and take it out below.
+                }
+                if (!hasGps) return PhotoFile(bytes, item.mimeType, w, h, original = true, locationRemoved = false, note = null)
+                if (mime == "image/jpeg" || mime == "image/png" || mime == "image/webp") {
+                    withoutGps(context, bytes, mime)?.takeIf { it.size <= maxBytes }?.let {
+                        return PhotoFile(it, item.mimeType, w, h, original = true, locationRemoved = true, note = null)
+                    }
+                }
+            }
+        }
+
+        // Re-save as JPEG: needed for location in HEIC and similar formats, or when the file is too big to send.
+        var bitmap = decodeOriented(context, item.uri, null) ?: throw IllegalStateException("Lumora couldn't read this photo.")
+        repeat(4) { attempt ->
+            for (q in intArrayOf(92, 85)) {
+                val out = ByteArrayOutputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, q, it); it.toByteArray() }
+                if (out.size <= maxBytes) {
+                    val full = attempt == 0
+                    return PhotoFile(out, "image/jpeg", bitmap.width, bitmap.height, original = false, locationRemoved = true,
+                        note = if (full) "Saved again as a full-size JPEG (quality $q) without location data."
+                        else "The original (${w}x$h) was too big to send, so this is a JPEG at ${bitmap.width}x${bitmap.height}.")
+                }
+            }
+            val f = 0.75f
+            bitmap = Bitmap.createScaledBitmap(bitmap, (bitmap.width * f).toInt().coerceAtLeast(1), (bitmap.height * f).toInt().coerceAtLeast(1), true)
+        }
+        throw IllegalStateException("Lumora couldn't make this photo small enough to send.")
+    }
+
+    /** [bytes] with every GPS tag removed, or null if the format can't be saved that way. */
+    private fun withoutGps(context: Context, bytes: ByteArray, mime: String): ByteArray? {
+        val dir = File(context.cacheDir, "agent").apply { mkdirs() }
+        val ext = when (mime) { "image/png" -> "png"; "image/webp" -> "webp"; else -> "jpg" }
+        val tmp = File(dir, "photo-${System.nanoTime()}.$ext")
+        return try {
+            tmp.writeBytes(bytes)
+            val exif = ExifInterface(tmp)
+            gpsTags.forEach { exif.setAttribute(it, null) }
+            exif.saveAttributes()
+            val check = ExifInterface(tmp)
+            if (gpsTags.any { check.getAttribute(it) != null }) null else tmp.readBytes()
+        } catch (_: Exception) {
+            null
+        } finally {
+            tmp.delete()
+        }
     }
 }
 

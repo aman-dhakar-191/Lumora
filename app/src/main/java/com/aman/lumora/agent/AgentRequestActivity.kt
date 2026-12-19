@@ -19,23 +19,24 @@ object AgentRequests {
     /** How long a request waits for its notification to be tapped. */
     const val TTL_MS: Long = 30 * 60 * 1000L
 
-    private class Entry(val pending: PendingIntent, val createdAt: Long)
+    /** [afterOk] runs off the main thread once the user confirms, and returns a line to show them. */
+    class Entry(val pending: PendingIntent, val createdAt: Long, val afterOk: (() -> String)?)
 
     private val pendingById = ConcurrentHashMap<String, Entry>()
 
     /** Stores [pending] and returns the id that the notification carries. */
-    fun add(pending: PendingIntent): String {
+    fun add(pending: PendingIntent, afterOk: (() -> String)? = null): String {
         prune()
         val id = UUID.randomUUID().toString()
-        pendingById[id] = Entry(pending, SystemClock.elapsedRealtime())
+        pendingById[id] = Entry(pending, SystemClock.elapsedRealtime(), afterOk)
         return id
     }
 
     /** Removes and returns the request with [id], or null when it is unknown or too old. */
-    fun take(id: String?): PendingIntent? {
+    fun take(id: String?): Entry? {
         if (id == null) return null
         val entry = pendingById.remove(id) ?: return null
-        return if (SystemClock.elapsedRealtime() - entry.createdAt <= TTL_MS) entry.pending else null
+        return if (SystemClock.elapsedRealtime() - entry.createdAt <= TTL_MS) entry else null
     }
 
     private fun prune() {
@@ -53,8 +54,19 @@ class AgentRequestActivity : ComponentActivity() {
         const val EXTRA_REQUEST_ID = "com.aman.lumora.agent.REQUEST_ID"
     }
 
-    private val launcher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
-        // Android has already applied (or not) the change; nothing more to do here.
+    private var afterOk: (() -> String)? = null
+
+    private val launcher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        // Android has applied (or not) the change. Some requests (a phone album move) only grant access, and
+        // Lumora does the work once the user said yes.
+        val work = afterOk
+        if (result.resultCode == RESULT_OK && work != null) {
+            val app = applicationContext
+            Thread {
+                val line = try { work() } catch (e: Exception) { "Lumora couldn't finish: ${e.message ?: e.javaClass.simpleName}" }
+                android.os.Handler(android.os.Looper.getMainLooper()).post { Toast.makeText(app, line, Toast.LENGTH_LONG).show() }
+            }.start()
+        }
         finish()
     }
 
@@ -62,14 +74,15 @@ class AgentRequestActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Recreated while Android's dialog is up: the result still comes back to the launcher above.
         if (savedInstanceState != null) return
-        val pending = AgentRequests.take(intent?.getStringExtra(EXTRA_REQUEST_ID))
-        if (pending == null) {
+        val entry = AgentRequests.take(intent?.getStringExtra(EXTRA_REQUEST_ID))
+        if (entry == null) {
             Toast.makeText(this, "This request has expired", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
         try {
-            launcher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+            afterOk = entry.afterOk
+            launcher.launch(IntentSenderRequest.Builder(entry.pending.intentSender).build())
         } catch (_: Exception) {
             Toast.makeText(this, "Android couldn't open this request", Toast.LENGTH_SHORT).show()
             finish()
