@@ -649,11 +649,13 @@ private fun UnlockedPrivateSpace(
             items(albums, key = { it.id }) { album ->
                 var menu by remember(album.id) { mutableStateOf(false) }
                 val coverItem = covers[album.id]
+                val coverContent: (@Composable () -> Unit)? =
+                    if (coverItem == null) null else ({ EncryptedThumbnail(store, coverItem, Modifier, showBadge = false) })
                 PrivateRow(
                     icon = Icons.Rounded.Folder,
                     title = album.name,
                     subtitle = mediaCountText(album.itemCount - album.videoCount, album.videoCount),
-                    coverContent = if (coverItem == null) null else @Composable { EncryptedThumbnail(store, coverItem, Modifier, showBadge = false) },
+                    coverContent = coverContent,
                     onClick = { view = PrivateView.Encrypted(album) },
                     onMenu = { menu = true }
                 ) {
