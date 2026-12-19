@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.RestoreFromTrash
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -216,6 +217,8 @@ fun <T> MediaViewer(
     onMemoryBook: ((T) -> Unit)? = null,
     canMemoryBook: (T) -> Boolean = { true },
     onMoveOut: ((T) -> Unit)? = null,
+    onSetCover: ((T) -> Unit)? = null,
+    canSetCover: (T) -> Boolean = { true },
     onRestore: ((T) -> Unit)? = null,
     onDelete: ((T) -> Unit)? = null,
     deleteForever: Boolean = false,
@@ -500,6 +503,7 @@ fun <T> MediaViewer(
             val actions = buildList {
                 if (onShare != null) add(ViewerAction(Icons.Rounded.Share, "Share", "Share photo") { onShare(current) })
                 if (onMemoryBook != null && canMemoryBook(current)) add(ViewerAction(Icons.Rounded.AutoStories, "MemoryBook", "Add to MemoryBook") { onMemoryBook(current) })
+                if (onSetCover != null && canSetCover(current)) add(ViewerAction(Icons.Rounded.Wallpaper, "Cover", "Set as album cover") { onSetCover(current) })
                 if (onMoveOut != null) add(ViewerAction(Icons.Rounded.LockOpen, "Move out", "Move out of Private Space") { onMoveOut(current) })
                 if (onRestore != null) add(ViewerAction(Icons.Rounded.RestoreFromTrash, "Restore", "Restore") { onRestore(current) })
                 if (onDelete != null) add(if (deleteForever) ViewerAction(Icons.Rounded.DeleteForever, "Delete", "Delete for good") { onDelete(current) }
@@ -564,6 +568,8 @@ fun PhotoViewer(
     onRestore: ((GalleryPhoto) -> Unit)? = null,
     onDelete: ((GalleryPhoto) -> Unit)? = null,
     deleteForever: Boolean = false,
+    onSetCover: ((GalleryPhoto) -> Unit)? = null,
+    canSetCover: (GalleryPhoto) -> Boolean = { true },
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -584,6 +590,7 @@ fun PhotoViewer(
         },
         dragToCloseDirection = dragToCloseDirection, locator = locator, animate = animate,
         onRestore = onRestore, onDelete = onDelete, deleteForever = deleteForever,
+        onSetCover = onSetCover, canSetCover = canSetCover,
         onMemoryBook = if (!canShare || onRestore != null) null else ({ photo ->
             context.startActivity(Intent(Intent.ACTION_SEND).setClassName(context,
                 "com.aman.lumora.memorybook.MemoryBookShareActivity")
