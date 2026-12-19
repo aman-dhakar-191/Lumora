@@ -316,13 +316,16 @@ fun LumoraVideoPlayer(
                 }
             }
         }
+        // Above the viewer's action bar when it shows; that bar already covers the navigation bar.
+        val actionBar = LocalViewerBottomBar.current
         AnimatedVisibility(controlsVisible && prepared && error == null, enter = fadeIn(), exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter)) {
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = actionBar)) {
             // A fade instead of a solid bar, so the picture shows through. In landscape everything
             // sits on one short row, so the bar covers as little of the video as it can.
             Column(Modifier.fillMaxWidth()
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
-                .navigationBarsPadding().displayCutoutPadding()
+                .then(if (actionBar > 0.dp) Modifier.windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+                    else Modifier.navigationBarsPadding()).displayCutoutPadding()
                 .padding(horizontal = 12.dp, vertical = if (landscapeNow) 0.dp else 6.dp)) {
                 val slider: @Composable (Modifier) -> Unit = { m ->
                     Slider(value = position.toFloat(), valueRange = 0f..duration.coerceAtLeast(1).toFloat(),

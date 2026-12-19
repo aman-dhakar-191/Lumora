@@ -613,10 +613,7 @@ private fun UnlockedPrivateSpace(
                 PrivateRow(
                     icon = Icons.Rounded.Folder,
                     title = album.name,
-                    subtitle = buildString {
-                        append("${album.itemCount} items")
-                        if (album.videoCount > 0) append(" · ${album.videoCount} videos")
-                    },
+                    subtitle = mediaCountText(album.itemCount - album.videoCount, album.videoCount),
                     onClick = { view = PrivateView.Encrypted(album) },
                     onMenu = { menu = true }
                 ) {
@@ -1111,7 +1108,7 @@ private fun ChoosePrivateAlbumDialog(
                             Icon(Icons.Rounded.Folder, null, tint = LumoraColors.Accent); Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(album.name, color = LumoraColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${album.itemCount} items", color = LumoraColors.TextSecondary, fontSize = 12.sp)
+                                Text(mediaCountText(album.itemCount - album.videoCount, album.videoCount), color = LumoraColors.TextSecondary, fontSize = 12.sp)
                             }
                         }
                     }

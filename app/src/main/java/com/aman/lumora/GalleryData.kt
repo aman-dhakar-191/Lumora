@@ -40,6 +40,25 @@ data class GalleryPhoto(
     val sizeBytes: Long = 0L
 )
 
+/**
+ * How every album card counts what it holds, e.g. "750 photos · 126 videos", so the same album
+ * reads the same wherever it shows (pinned, on this device, Private Space).
+ */
+fun mediaCountText(photos: Int, videos: Int): String {
+    fun photoText(n: Int) = if (n == 1) "1 photo" else "$n photos"
+    fun videoText(n: Int) = if (n == 1) "1 video" else "$n videos"
+    return when {
+        videos == 0 -> photoText(photos)
+        photos == 0 -> videoText(videos)
+        else -> "${photoText(photos)} · ${videoText(videos)}"
+    }
+}
+
+fun mediaCountText(items: List<GalleryPhoto>): String {
+    val videos = items.count { it.isVideo }
+    return mediaCountText(items.size - videos, videos)
+}
+
 /** An album as the Albums tab shows it: a device folder, a Lumora-only folder or a Lumora album. */
 data class AlbumSummary(
     val key: String,
