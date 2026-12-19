@@ -92,6 +92,7 @@ object AgentMedia {
             MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
             pathColumn,
         )
+        if (usePath) cols += MediaStore.MediaColumns.DATA
         if (video) cols += MediaStore.Video.VideoColumns.DURATION
         if (Build.VERSION.SDK_INT >= 29) cols += MediaStore.MediaColumns.DATE_TAKEN
         else cols += MediaStore.Images.ImageColumns.DATE_TAKEN
@@ -108,6 +109,8 @@ object AgentMedia {
             val iBucket = idx(MediaStore.MediaColumns.BUCKET_ID)
             val iBucketName = idx(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
             val iPath = idx(pathColumn)
+            @Suppress("DEPRECATION")
+            val iData = idx(MediaStore.MediaColumns.DATA)
             val iDur = if (video) idx(MediaStore.Video.VideoColumns.DURATION) else -1
             val iTaken = idx(if (Build.VERSION.SDK_INT >= 29) MediaStore.MediaColumns.DATE_TAKEN else MediaStore.Images.ImageColumns.DATE_TAKEN)
             val iFav = if (Build.VERSION.SDK_INT >= 30) idx(MediaStore.MediaColumns.IS_FAVORITE) else -1
@@ -132,7 +135,9 @@ object AgentMedia {
                     height = if (iH >= 0) c.getInt(iH) else 0,
                     durationMs = if (iDur >= 0) c.getLong(iDur) else 0L,
                     relativePath = relative,
-                    albumName = c.getString(iBucketName)?.ifBlank { null } ?: relative.substringAfterLast('/').ifBlank { "Other" },
+                    albumName = com.aman.lumora.withStorageLabel(
+                        c.getString(iBucketName)?.ifBlank { null } ?: relative.substringAfterLast('/').ifBlank { "Other" },
+                        if (iData >= 0) c.getString(iData) else raw),
                     albumKey = "device:" + (c.getString(iBucket) ?: "unknown"),
                     isFavorite = iFav >= 0 && c.getInt(iFav) == 1,
                 )

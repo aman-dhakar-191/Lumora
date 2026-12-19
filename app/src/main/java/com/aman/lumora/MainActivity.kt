@@ -86,6 +86,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -170,7 +177,7 @@ private data class BinAction(
 private fun dayText(days: Int) = if (days == 1) "1 day" else "$days days"
 private fun itemsText(n: Int) = if (n == 1) "1 item" else "$n items"
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Unit = {}) {
     val context = LocalContext.current
@@ -286,8 +293,10 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         videoAccess = hasVideoAccess()
     }
 
-    suspend fun refresh() {
-        loading = true
+    val refreshLock = remember { Mutex() }
+    suspend fun refresh() = refreshLock.withLock {
+        // Only an empty grid shows the loading state, so a reload while browsing doesn't blank it.
+        loading = photos.isEmpty()
         val loaded = library ?: withContext(Dispatchers.IO) { libraryStore.load() }.also { library = it }
         photos = withContext(Dispatchers.IO) { loadPhotos(context, loaded.lumoraOnly, loaded.pickedMedia) }
         // Anything kept longer than the Recently deleted setting goes now. Phone items Android
@@ -413,6 +422,62 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    // Photos and videos saved while Lumora is open or in the background (downloads, app saves,
+    // screenshots) show without restarting it: reload when Lumora comes back to the screen and
+    // when Android's media library changes, waiting a moment so a burst of saves reloads once.
+    var quietRefreshJob by remember { mutableStateOf<Job?>(null) }
+    fun quietRefresh(waitMs: Long) {
+        if (!hasAccess) return
+        quietRefreshJob?.cancel()
+        quietRefreshJob = scope.launch {
+            delay(waitMs)
+            if (!PrivateSpaceGuard.busy) refresh()
+        }
+    }
+    DisposableEffect(lifecycle, hasAccess) {
+        var wasStopped = false
+        val mediaObserver = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) { quietRefresh(1_500) }
+        }
+        fun watch(on: Boolean) {
+            runCatching {
+                if (on) {
+                    context.contentResolver.registerContentObserver(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, mediaObserver)
+                    context.contentResolver.registerContentObserver(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, mediaObserver)
+                } else context.contentResolver.unregisterContentObserver(mediaObserver)
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    // Access may have been changed in Android's settings while Lumora was away.
+                    if (wasStopped) { hasAccess = hasMediaAccess(); videoAccess = hasVideoAccess() }
+                    if (hasAccess) watch(true)
+                    if (wasStopped) quietRefresh(300)
+                }
+                Lifecycle.Event.ON_STOP -> { wasStopped = true; watch(false) }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer); watch(false) }
+    }
+
+    // Pull down on a photo grid or the Albums tab to look for new photos and videos: Android is
+    // asked to index files saved without telling it (Download, app folders), then Lumora reloads.
+    var pullRefreshing by remember { mutableStateOf(false) }
+    val pullRefreshState = rememberPullToRefreshState()
+    fun pullRefresh() {
+        if (pullRefreshing || !hasAccess) return
+        pullRefreshing = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { runCatching { MediaRescan.run(context) } }
+                refresh()
+            } finally { pullRefreshing = false }
+        }
     }
 
     // ---- Derived album data -------------------------------------------------------------------
@@ -789,6 +854,8 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 else -> "albums"
             }
             // Each screen is drawn from its own key, so the one leaving keeps its content while it animates out.
+            Box(Modifier.fillMaxSize().pullToRefresh(isRefreshing = pullRefreshing, state = pullRefreshState,
+                enabled = hasAccess && screen != "access" && screen != "settings", onRefresh = { pullRefresh() })) {
             AnimatedContent(targetState = screen, modifier = Modifier.fillMaxSize(),
                 transitionSpec = { if (motion.screens) screenTransition(initialState, targetState) else EnterTransition.None togetherWith ExitTransition.None }, label = "screen") { shown ->
             when {
@@ -963,6 +1030,9 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     onSecretGesture = { privateInstantClose = false; privateOpen = true }
                 )
             }
+            }
+                PullToRefreshDefaults.Indicator(state = pullRefreshState, isRefreshing = pullRefreshing,
+                    modifier = Modifier.align(Alignment.TopCenter))
             }
         }
     }
