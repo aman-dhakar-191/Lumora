@@ -982,6 +982,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             }
         })
     val sheetOutline = LumoraColors.Outline
+    val statusTop = WindowInsets.statusBars.getTop(LocalDensity.current).toFloat()
 
     Scaffold(
         // The gesture sits outside the layer that slides, so the page moving can't disturb it.
@@ -989,15 +990,19 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             // Closed at once (Lumora left the screen): the page is back without waiting for a frame.
             val stale = !privateOpen && privateInstantClose && reveal.open.value > 0f
             val offset = if (stale) 0f else reveal.pageOffset(this)
-            translationY = offset
+            // The page drops its blank status bar strip as it goes, so no empty band rides on top of it.
+            val lift = PrivatePullMath.pageLift(offset, statusTop, 40.dp.toPx())
+            translationY = offset - lift
             if (offset > 0.5f) {
                 clip = true
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                shape = SlidingPageShape(lift, 28.dp.toPx())
             }
         }.drawWithContent {
             drawContent()
             // A hairline along the sliding page's rounded top, since both sides share one background.
-            if (reveal.pageOffset(this) > 0.5f) drawRoundRect(sheetOutline, size = Size(size.width, size.height + 40.dp.toPx()),
+            val offset = reveal.pageOffset(this)
+            if (offset > 0.5f) drawRoundRect(sheetOutline, size = Size(size.width, size.height + 40.dp.toPx()),
+                topLeft = Offset(0f, PrivatePullMath.pageLift(offset, statusTop, 40.dp.toPx())),
                 cornerRadius = CornerRadius(28.dp.toPx()), style = Stroke(1.dp.toPx()))
         },
         containerColor = LumoraColors.Background,
@@ -1310,11 +1315,11 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         }
     }
 
-    // Private Space waits behind the page that slides away (Sheet), or grows over it from the lock
+    // Private Space waits behind the page that slides away (Water), or grows over it from the lock
     // tile (Fill); the two screens never fade through each other. When Lumora leaves the screen it
     // closes at once, so no frame of it is left to show when the app comes back.
     val pulling by remember { derivedStateOf { reveal.pull.value > 0.001f } }
-    val behindPage = reveal.style == PrivatePullStyle.Sheet
+    val behindPage = reveal.style == PrivatePullStyle.Water
     if (!privateMounted && pulling && behindPage && motion.pull) Box(Modifier.zIndex(-1f)) { PrivatePullBackdrop(reveal) }
     if (privateMounted) {
         // Block touches from reaching the gallery underneath.
@@ -2374,7 +2379,7 @@ private fun AlbumsScreen(
                 Box(Modifier.animateItem()) { AlbumRow(album, album.key in pinned, onOpen, onActions) }
             }
         }
-        // Fill's tile. With pull-down motion off it is also how Sheet shows the pull.
+        // Fill's tile. With pull-down motion off it is also how Water shows the pull.
         val showing by remember(reveal) { derivedStateOf { reveal.pull.value > 0.01f && reveal.open.value == 0f } }
         if (showing && (reveal.style == PrivatePullStyle.Fill || !reveal.follow)) {
             PullLockTile(reveal, Modifier.align(Alignment.TopCenter).graphicsLayer {

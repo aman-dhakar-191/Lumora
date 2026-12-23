@@ -6,9 +6,10 @@ import org.junit.Test
 
 class PrivatePullTest {
     @Test
-    fun styleDefaultsToSheet() {
-        assertEquals(PrivatePullStyle.Sheet, PrivatePullStyle.of(null))
-        assertEquals(PrivatePullStyle.Sheet, PrivatePullStyle.of("something else"))
+    fun styleDefaultsToWaterAndASavedSheetBecomesWater() {
+        assertEquals(PrivatePullStyle.Water, PrivatePullStyle.of(null))
+        assertEquals(PrivatePullStyle.Water, PrivatePullStyle.of("sheet"))
+        assertEquals(PrivatePullStyle.Water, PrivatePullStyle.of("something else"))
         assertEquals(PrivatePullStyle.Fill, PrivatePullStyle.of("fill"))
     }
 
@@ -22,8 +23,16 @@ class PrivatePullTest {
 
     @Test
     fun lockEndsWhereTheLockedScreenHasIt() {
-        assertEquals(100f, PrivatePullMath.sheetLockY(200f, 2400f, 900f), 6f)
-        assertEquals(900f, PrivatePullMath.sheetLockY(2400f, 2400f, 900f), 0.01f)
+        assertEquals(150f, PrivatePullMath.sheetLockY(200f, 2400f, 900f, 100f), 6f)
+        assertEquals(900f, PrivatePullMath.sheetLockY(2400f, 2400f, 900f, 100f), 0.01f)
+    }
+
+    @Test
+    fun statusStripIsCutAsThePageLeaves() {
+        assertEquals(0f, PrivatePullMath.pageLift(0f, 100f, 80f), 0.01f)
+        assertEquals(50f, PrivatePullMath.pageLift(50f, 100f, 80f), 0.01f)
+        assertEquals(100f, PrivatePullMath.pageLift(600f, 100f, 80f), 0.01f)
+        assertEquals(0f, PrivatePullMath.pageLift(600f, 0f, 80f), 0.01f)
     }
 
     @Test
