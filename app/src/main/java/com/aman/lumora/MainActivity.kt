@@ -585,6 +585,8 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     val selecting = selected.isNotEmpty()
     val selectionScope = SelectionScope(lumoraAlbumId = openAlbum?.takeIf { it.kind == AlbumSummary.Kind.Lumora }?.key?.removePrefix("lumora:"))
 
+    // Albums grow out of their card and shrink back into it, when screen transitions are on.
+    val albumZoom = rememberAlbumZoom(motion.screens)
     fun toggle(photo: GalleryPhoto) { if (photo.key in selected) selected.remove(photo.key) else selected.add(photo.key) }
     fun openPhoto(list: List<GalleryPhoto>, photo: GalleryPhoto) { if (selecting) toggle(photo) else viewer = list to photo.key }
     fun goTo(next: Tab) { albumZoom.forget(); selected.clear(); openAlbumKey = null; showAlbumVideos = false; showAlbumAllPhotos = false; showBin = false; search = ""; searchOpen = false; if (tab != Tab.Settings) lastTab = tab; tab = next; mediaFilter = "Home" }
@@ -846,8 +848,6 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     }
 
     val screenStates = rememberSaveableStateHolder()
-    // Albums grow out of their card and shrink back into it, when screen transitions are on.
-    val albumZoom = rememberAlbumZoom(motion.screens)
     // A screen opened afresh starts at the top; only Back and tab switches restore where you were.
     fun freshScreen(key: String) = screenStates.removeState(key)
 
