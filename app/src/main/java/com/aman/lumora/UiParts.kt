@@ -36,6 +36,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -59,10 +60,10 @@ import kotlinx.coroutines.delay
 
 /** One labelled action in a bottom bar. */
 @Composable
-fun RowScope.BarAction(icon: ImageVector, label: String, tint: Color = LumoraColors.TextPrimary, onClick: () -> Unit) {
+fun RowScope.BarAction(icon: ImageVector, label: String, tint: Color = LumoraColors.TextPrimary, enabled: Boolean = true, onClick: () -> Unit) {
     Column(
         Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button, onClick = onClick).padding(vertical = 6.dp),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).alpha(if (enabled) 1f else 0.38f).padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
@@ -200,8 +201,9 @@ fun ActionSheet(title: String, onDismiss: () -> Unit, fullHeight: Boolean = fals
 }
 
 @Composable
-fun SheetRow(icon: ImageVector, label: String, tint: Color = LumoraColors.TextPrimary, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 24.dp),
+fun SheetRow(icon: ImageVector, label: String, tint: Color = LumoraColors.TextPrimary, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        .alpha(if (enabled) 1f else 0.38f).padding(horizontal = 24.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = tint)
         Spacer(Modifier.width(16.dp))

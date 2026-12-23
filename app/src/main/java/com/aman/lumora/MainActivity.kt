@@ -1397,7 +1397,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 })
                 AlbumSummary.Kind.Lumora -> Unit
             }
-            SheetRow(Icons.Rounded.Lock, "Move to Private Space", LumoraColors.Teal, row { encryptAlbumCandidate = album })
+            SheetRow(Icons.Rounded.Lock, "Move to Private Space", onClick = row { encryptAlbumCandidate = album })
             if (album.kind == AlbumSummary.Kind.Lumora) {
                 SheetRow(Icons.Rounded.Edit, "Rename album", onClick = row { renameAlbum = lib.albums.firstOrNull { it.key == album.key } })
                 SheetRow(Icons.Rounded.DeleteOutline, "Remove album", LumoraColors.Danger, row { deleteAlbum = lib.albums.firstOrNull { it.key == album.key } })
@@ -1552,88 +1552,78 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     encryptAlbumCandidate?.let { album ->
         AlertDialog(
             onDismissRequest = { if (encryptProgress == null) encryptAlbumCandidate = null },
-            icon = { Icon(Icons.Rounded.EnhancedEncryption, null, tint = LumoraColors.Teal) },
+            icon = { Icon(Icons.Rounded.EnhancedEncryption, null, tint = LumoraColors.Accent) },
             title = { Text("Move ${album.name} to Private Space") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Lumora will encrypt and verify all ${album.photos.size} photos and videos before offering to remove any originals.")
-                    if (encryptProgress != null) {
-                        Text(encryptProgress!!, color = LumoraColors.TextSecondary, fontSize = 12.sp)
-                        LinearProgressIndicator(progress = { encryptProgressFraction }, modifier = Modifier.fillMaxWidth())
-                    } else {
-                        Text("Lumora encrypts and verifies every item, then asks Android to remove the originals.", color = LumoraColors.TextSecondary)
-                    }
+                    Text("Lumora encrypts and checks all ${album.photos.size} photos and videos, then asks Android to remove the originals.",
+                        color = LumoraColors.TextSecondary)
+                    encryptProgress?.let { ProgressWithTile(it, encryptProgressFraction) }
                 }
             },
             confirmButton = {
-                Column(horizontalAlignment = Alignment.End) {
-                    TextButton(enabled = encryptProgress == null, onClick = {
-                        val activity = context as? FragmentActivity
-                        if (activity == null) { toast("Secure authentication isn't available here."); return@TextButton }
-                        if (PrivateSpaceLock.availability(context) != PrivateSpaceLock.Availability.Ready) {
-                            toast("Set up a phone screen lock before using Private Space."); return@TextButton
-                        }
-                        PrivateSpaceLock.authenticate(activity, onSuccess = {
-                            scope.launch {
-                                encryptProgress = "Encrypting and verifying…"
-                                encryptProgressFraction = 0f
-                                try {
-                                    val store = PrivateSpaceStore(context)
-                                    val result = withContext(Dispatchers.IO) {
-                                        store.importGalleryAlbum(album.name, album.photos,
-                                            sourceLumoraAlbumId = album.key.removePrefix("lumora:").takeIf { album.kind == AlbumSummary.Kind.Lumora }) { done, total, phase ->
-                                            encryptProgress = "$phase ${minOf(done + 1, total)} of $total"
-                                            encryptProgressFraction = done / total.coerceAtLeast(1).toFloat()
-                                        }
-                                    }
-                                    encryptProgress = "Checking originals before removal…"
-                                    val safeMediaUris = withContext(Dispatchers.IO) { store.verifiedMediaStoreSources(result).distinct() }
-                                    val outcome = withContext(Dispatchers.IO) {
-                                        store.deleteVerifiedGallerySources(result, onProgress = { done, total ->
-                                            encryptProgress = "Removing originals ${done + 1} of $total"
-                                            encryptProgressFraction = done / total.coerceAtLeast(1).toFloat()
-                                        }, skipUris = safeMediaUris.toSet())
-                                    }
-                                    val allSources = album.photos.map { it.uri }.distinct()
-                                    val allMediaUris = allSources.filter { it.authority == "media" && it.scheme == "content" }
-                                    if (Build.VERSION.SDK_INT >= 30 && safeMediaUris.isNotEmpty()) {
-                                        val request = withContext(Dispatchers.IO) {
-                                            android.provider.MediaStore.createDeleteRequest(context.contentResolver, safeMediaUris)
-                                        }
-                                        pendingEncryptedMove = PendingEncryptedMove(
-                                            album, safeMediaUris, allMediaUris, allSources.size, outcome.deleted, outcome.kept, outcome.keptNames
-                                        )
-                                        encryptAlbumCandidate = null
-                                        encryptedDeleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
-                                    } else {
-                                        val complete = outcome.kept == 0 && outcome.deleted == allSources.size
-                                        if (complete) finishEncryptedMove(album)
-                                        val keptCount = allSources.size - outcome.deleted
-                                        resultNotice = if (complete) ResultNotice("Moved to Private Space",
-                                            "${result.album.itemCount} items are encrypted and every original was removed.")
-                                        else ResultNotice("Some originals are still in your gallery",
-                                            "${album.name} is safely encrypted in Private Space, but $keptCount of ${allSources.size} originals " +
-                                                "couldn't be removed, so the album still shows in your gallery." +
-                                                (if (outcome.keptNames.isNotEmpty()) " Still there: ${namesText(outcome.keptNames, keptCount)}." else "") +
-                                                (if (album.kind == AlbumSummary.Kind.LumoraOnly && !LumoraOnlyFolders.hasAllFilesAccess())
-                                                    " Hidden albums need All files access for Lumora to remove them." else "") +
-                                                " You can delete them yourself; the encrypted copies are already checked.")
-                                        encryptAlbumCandidate = null
-                                        refresh()
-                                    }
-                                } catch (error: Throwable) {
-                                    resultNotice = ResultNotice("Couldn't move to Private Space",
-                                        (error.message ?: "Encryption failed.") + " Your originals weren't changed.")
-                                    encryptAlbumCandidate = null
-                                } finally { encryptProgress = null }
-                            }
-                        }, onError = { message -> if (message != null) toast(message) })
-                    }) {
-                        Icon(Icons.Rounded.DriveFileMove, null, tint = LumoraColors.Teal)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Move as Encrypted")
+                TextButton(enabled = encryptProgress == null, onClick = {
+                    val activity = context as? FragmentActivity
+                    if (activity == null) { toast("Secure authentication isn't available here."); return@TextButton }
+                    if (PrivateSpaceLock.availability(context) != PrivateSpaceLock.Availability.Ready) {
+                        toast("Set up a phone screen lock before using Private Space."); return@TextButton
                     }
-                }
+                    PrivateSpaceLock.authenticate(activity, onSuccess = {
+                        scope.launch {
+                            encryptProgress = "Encrypting and verifying…"
+                            encryptProgressFraction = 0f
+                            try {
+                                val store = PrivateSpaceStore(context)
+                                val result = withContext(Dispatchers.IO) {
+                                    store.importGalleryAlbum(album.name, album.photos,
+                                        sourceLumoraAlbumId = album.key.removePrefix("lumora:").takeIf { album.kind == AlbumSummary.Kind.Lumora }) { done, total, phase ->
+                                        encryptProgress = "$phase ${minOf(done + 1, total)} of $total"
+                                        encryptProgressFraction = done / total.coerceAtLeast(1).toFloat()
+                                    }
+                                }
+                                encryptProgress = "Checking originals before removal…"
+                                val safeMediaUris = withContext(Dispatchers.IO) { store.verifiedMediaStoreSources(result).distinct() }
+                                val outcome = withContext(Dispatchers.IO) {
+                                    store.deleteVerifiedGallerySources(result, onProgress = { done, total ->
+                                        encryptProgress = "Removing originals ${done + 1} of $total"
+                                        encryptProgressFraction = done / total.coerceAtLeast(1).toFloat()
+                                    }, skipUris = safeMediaUris.toSet())
+                                }
+                                val allSources = album.photos.map { it.uri }.distinct()
+                                val allMediaUris = allSources.filter { it.authority == "media" && it.scheme == "content" }
+                                if (Build.VERSION.SDK_INT >= 30 && safeMediaUris.isNotEmpty()) {
+                                    val request = withContext(Dispatchers.IO) {
+                                        android.provider.MediaStore.createDeleteRequest(context.contentResolver, safeMediaUris)
+                                    }
+                                    pendingEncryptedMove = PendingEncryptedMove(
+                                        album, safeMediaUris, allMediaUris, allSources.size, outcome.deleted, outcome.kept, outcome.keptNames
+                                    )
+                                    encryptAlbumCandidate = null
+                                    encryptedDeleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                                } else {
+                                    val complete = outcome.kept == 0 && outcome.deleted == allSources.size
+                                    if (complete) finishEncryptedMove(album)
+                                    val keptCount = allSources.size - outcome.deleted
+                                    resultNotice = if (complete) ResultNotice("Moved to Private Space",
+                                        "${result.album.itemCount} items are encrypted and every original was removed.")
+                                    else ResultNotice("Some originals are still in your gallery",
+                                        "${album.name} is safely encrypted in Private Space, but $keptCount of ${allSources.size} originals " +
+                                            "couldn't be removed, so the album still shows in your gallery." +
+                                            (if (outcome.keptNames.isNotEmpty()) " Still there: ${namesText(outcome.keptNames, keptCount)}." else "") +
+                                            (if (album.kind == AlbumSummary.Kind.LumoraOnly && !LumoraOnlyFolders.hasAllFilesAccess())
+                                                " Hidden albums need All files access for Lumora to remove them." else "") +
+                                            " You can delete them yourself; the encrypted copies are already checked.")
+                                    encryptAlbumCandidate = null
+                                    refresh()
+                                }
+                            } catch (error: Throwable) {
+                                resultNotice = ResultNotice("Couldn't move to Private Space",
+                                    (error.message ?: "Encryption failed.") + " Your originals weren't changed.")
+                                encryptAlbumCandidate = null
+                            } finally { encryptProgress = null }
+                        }
+                    }, onError = { message -> if (message != null) toast(message) })
+                }) { Text("Move as encrypted") }
             },
             dismissButton = {
                 TextButton(enabled = encryptProgress == null, onClick = { encryptAlbumCandidate = null }) {
