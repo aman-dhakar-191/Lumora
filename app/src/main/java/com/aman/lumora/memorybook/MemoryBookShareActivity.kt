@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import com.aman.lumora.TimelineScroller
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -185,8 +187,11 @@ class MemoryBookShareActivity : ComponentActivity() {
                     albums == null -> Message(null) {
                         OutlinedButton(onClick = { error = null; loadTry++ }) { Text("Try again") }
                     }
-                    else -> LazyVerticalGrid(
+                    else -> Box(Modifier.fillMaxSize()) {
+                    val albumGrid = rememberLazyGridState()
+                    LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = 104.dp),
+                        state = albumGrid,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 24.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -199,6 +204,8 @@ class MemoryBookShareActivity : ComponentActivity() {
                             PickerNewTile("New album", "In MemoryBook", Icons.Rounded.Add) { naming = true }
                         }
                         items(albums.orEmpty(), key = { it.id }) { a -> AlbumTile(a) { send(a) } }
+                    }
+                    TimelineScroller(com.aman.lumora.rememberGridSource(albumGrid))
                     }
                 }
             }
