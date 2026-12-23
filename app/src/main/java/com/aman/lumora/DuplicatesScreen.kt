@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -129,7 +130,9 @@ fun DuplicatesScreen(
             val going = CopyRules.safeDeletions(groups.map { g -> g.items.map { it.key } }, scan.marked)
                 .take(DELETE_AT_ONCE).toSet()
             val bytes = groups.sumOf { g -> g.bytes * g.items.count { it.key in going } }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 16.dp),
+            val sets = rememberLazyListState()
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(Modifier.fillMaxSize(), state = sets, contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     Column {
@@ -162,6 +165,8 @@ fun DuplicatesScreen(
                         }
                     }
                 }
+            }
+            TimelineScroller(rememberListSource(sets))
             }
             Button(
                 onClick = {

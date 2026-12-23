@@ -738,6 +738,7 @@ private fun UnlockedPrivateSpace(
             IconButton(onClick = { view = PrivateView.Settings }) { Icon(Icons.Rounded.Settings, "Private Space settings", tint = LumoraColors.TextPrimary) }
             IconButton(onClick = { leave(onLock) }) { Icon(Icons.Rounded.Lock, "Lock now", tint = LumoraColors.Accent) }
         }
+        Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), state = homeList,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -815,6 +816,8 @@ private fun UnlockedPrivateSpace(
                     onMenu = { hiddenActionsFor = album }
                 )
             }
+        }
+        TimelineScroller(rememberListSource(homeList))
         }
     }
 
@@ -973,8 +976,9 @@ private fun HiddenStoredAlbumView(store: HiddenSpaceStore, album: HiddenSpaceSto
                 Text("No readable files in this hidden album.", color = LumoraColors.TextSecondary)
             }
         } else {
+            Box(Modifier.fillMaxSize()) {
             LazyVerticalGrid(GridCells.Fixed(3), state = gridState,
-                modifier = Modifier.thumbnailSource(locator, gridState) { key -> photos.indexOfFirst { it.key == key }.takeIf { it >= 0 } },
+                modifier = Modifier.fillMaxSize().thumbnailSource(locator, gridState) { key -> photos.indexOfFirst { it.key == key }.takeIf { it >= 0 } },
                 contentPadding = PaddingValues(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 items(photos, key = { it.key }) { photo ->
@@ -985,6 +989,8 @@ private fun HiddenStoredAlbumView(store: HiddenSpaceStore, album: HiddenSpaceSto
                         if (photo.isVideo) VideoDurationBadge(rememberVideoDuration(photo), Modifier.align(Alignment.BottomEnd).padding(5.dp))
                     }
                 }
+            }
+            TimelineScroller(rememberGridSource(gridState))
             }
         }
     }
@@ -1103,8 +1109,12 @@ private fun EncryptedAlbumView(
         }
         val keys = remember(list) { list.map { it.id } }
         val positionById = remember(list) { HashMap<String, Int>(list.size * 2).also { m -> list.forEachIndexed { i, it -> m[it.id] = i } } }
+        val timeline = rememberPhotoGridSource(gridState,
+            remember(list, days) { days?.map { it.items.size }?.toIntArray() ?: intArrayOf(list.size) },
+            headers = days != null, labels = rememberTimelineLabels(list, gridSort, accessors))
+        Box(Modifier.weight(1f)) {
         LazyVerticalGrid(GridCells.Adaptive(GridTileSize.current(context).dp), state = gridState,
-            modifier = Modifier.weight(1f).pinchToResizeGrid().thumbnailSource(locator, gridState) { indexById[it] }
+            modifier = Modifier.fillMaxSize().pinchToResizeGrid().thumbnailSource(locator, gridState) { indexById[it] }
                 .dragToSelect(gridState, keys, selected, startPadding = 3.dp),
             contentPadding = PaddingValues(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1129,6 +1139,8 @@ private fun EncryptedAlbumView(
                 }
                 tiles(day.items)
             }
+        }
+        TimelineScroller(timeline)
         }
         if (selected.isNotEmpty()) Surface(color = LumoraColors.NavBar) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)) {
@@ -1270,8 +1282,11 @@ private fun ChoosePrivateAlbumScreen(
     Column(Modifier.fillMaxSize().background(LumoraColors.Background)
         .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
         PrivateTopBar("Add ${pending.photos.size} to private album", "Pick an album or make a new one", onDismiss)
+        val albumGrid = rememberLazyGridState()
+        Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 104.dp),
+            state = albumGrid,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1284,6 +1299,8 @@ private fun ChoosePrivateAlbumScreen(
             }
             item(key = "new") { PickerNewTile("New album", "Encrypted", Icons.Rounded.Add, onNew) }
             items(albums, key = { it.id }) { album -> PrivatePickerTile(store, album, covers[album.id]) { onPick(album) } }
+        }
+        TimelineScroller(rememberGridSource(albumGrid))
         }
     }
 }
@@ -1344,9 +1361,13 @@ private fun GalleryPickerView(
         }
         val pickerState = rememberLazyGridState()
         val shownKeys = remember(shown) { shown.map { it.key } }
+        val timeline = rememberPhotoGridSource(pickerState,
+            remember(shown, days) { days?.map { it.items.size }?.toIntArray() ?: intArrayOf(shown.size) },
+            headers = days != null, labels = rememberTimelineLabels(shown, sort, GridSort.gallery))
+        Box(Modifier.weight(1f)) {
         LazyVerticalGrid(GridCells.Adaptive(GridTileSize.current(context).dp), state = pickerState,
             contentPadding = PaddingValues(3.dp),
-            modifier = Modifier.weight(1f).pinchToResizeGrid().dragToSelect(pickerState, shownKeys, chosen, startPadding = 3.dp),
+            modifier = Modifier.fillMaxSize().pinchToResizeGrid().dragToSelect(pickerState, shownKeys, chosen, startPadding = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             val tiles: androidx.compose.foundation.lazy.grid.LazyGridScope.(List<GalleryPhoto>) -> Unit = { group ->
                 photoTiles(group, chosen, onOpen = ::toggle, onLongPress = ::toggle, locator = null, cornerLabel = null)
@@ -1358,6 +1379,8 @@ private fun GalleryPickerView(
                 }
                 tiles(day.items)
             }
+        }
+        TimelineScroller(timeline)
         }
         Button(enabled = chosen.isNotEmpty(), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).height(48.dp),
             onClick = {

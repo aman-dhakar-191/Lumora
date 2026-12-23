@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -103,7 +104,9 @@ fun <T> CoverPickerScreen(
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("This album is empty", color = LumoraColors.TextSecondary, fontSize = 14.sp)
                 }
-            } else LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize().navigationBarsPadding(),
+            } else Box(Modifier.fillMaxSize().navigationBarsPadding()) {
+            val coverGrid = rememberLazyGridState()
+            LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(), state = coverGrid,
                 contentPadding = PaddingValues(3.dp),
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(3.dp),
                 verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(3.dp)) {
@@ -118,6 +121,8 @@ fun <T> CoverPickerScreen(
                             modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(22.dp))
                     }
                 }
+            }
+            TimelineScroller(rememberGridSource(coverGrid))
             }
         }
     }

@@ -1962,9 +1962,12 @@ private fun AddToAlbumScreen(
                     PillChip("Move", selected = move, leading = if (move) Icons.Rounded.Check else null) { onMoveChange(true) }
                 }
             }
+            val albumGrid = rememberLazyGridState()
+            Box(Modifier.fillMaxSize().navigationBarsPadding()) {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 104.dp),
-                modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                state = albumGrid,
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -2002,6 +2005,8 @@ private fun AddToAlbumScreen(
                         Text("No albums match \"$search\"", color = LumoraColors.TextSecondary, modifier = Modifier.padding(vertical = 24.dp))
                     }
                 }
+            }
+            TimelineScroller(rememberGridSource(albumGrid))
             }
         }
     }
@@ -2152,6 +2157,10 @@ private fun PhotoGrid(
     }
     val keys = remember(photos) { photos.map { it.key } }
     val gridContext = LocalContext.current
+    val timeline = rememberPhotoGridSource(gridState,
+        remember(photos, days) { days?.map { it.items.size }?.toIntArray() ?: intArrayOf(photos.size) },
+        headers = days != null, labels = rememberTimelineLabels(photos, sort, GridSort.gallery))
+    Box(Modifier.fillMaxSize()) {
     LazyVerticalGrid(GridCells.Adaptive(GridTileSize.current(gridContext).dp), state = gridState,
         modifier = Modifier.fillMaxSize().pinchToResizeGrid().thumbnailSource(locator, gridState) { indexByKey[it] }
             .dragToSelect(gridState, keys, selected, startPadding = 3.dp),
@@ -2164,6 +2173,8 @@ private fun PhotoGrid(
             }
             photoTiles(day.items, selected, onOpen, onLongPress, locator, cornerLabel)
         }
+    }
+    TimelineScroller(timeline)
     }
 }
 
@@ -2288,10 +2299,13 @@ private fun AlbumsScreen(
         }
     }
     val listState = rememberLazyGridState()
+    val thumbArea = remember { TimelineThumbArea() }
     // The pull-down into Private Space is picked up by the page around this tab, which moves.
     DisposableEffect(reveal, listState) {
         reveal.listAtTop = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
-        onDispose { reveal.listAtTop = { false }; reveal.albums = null }
+        // A touch on the scroll dot drags the dot, never the pull.
+        reveal.blocked = { thumbArea.bounds?.contains(it) == true }
+        onDispose { reveal.listAtTop = { false }; reveal.blocked = { false }; reveal.albums = null }
     }
     Box(Modifier.fillMaxSize().onGloballyPositioned { reveal.albums = it }) {
         LazyVerticalGrid(columns = GridCells.Fixed(2), state = listState,
@@ -2359,6 +2373,7 @@ private fun AlbumsScreen(
                 Box(Modifier.animateItem()) { AlbumRow(album, album.key in pinned, onOpen, onActions) }
             }
         }
+        TimelineScroller(rememberGridSource(listState), thumbArea)
         // Fill's tile. With pull-down motion off it is also how Water shows the pull.
         val showing by remember(reveal) { derivedStateOf { reveal.pull.value > 0.01f && reveal.open.value == 0f } }
         if (showing && (reveal.style == PrivatePullStyle.Fill || !reveal.follow)) {
@@ -2488,7 +2503,9 @@ private fun SettingsScreen(
     val homeChoices = listOf(Triple("all", "All photos", "Every photo on this phone"),
         Triple("camera", "Camera only", "Photos from the Camera album"),
         Triple("album", "One album", "Pick the album"))
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+    val settingsList = rememberLazyListState()
+    Box(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), state = settingsList, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { SectionLabel("Photos tab") }
         item { SettingsValue("Shows", homeChoices.firstOrNull { it.first == homeAlbumMode }?.second ?: "All photos") { sheet = "home" } }
@@ -2578,6 +2595,8 @@ private fun SettingsScreen(
                 TextButton(onClick = onRepair) { Text("Repair") }
             }
         }
+    }
+    TimelineScroller(rememberListSource(settingsList))
     }
     sheet?.let { open ->
         fun done() { sheet = null }

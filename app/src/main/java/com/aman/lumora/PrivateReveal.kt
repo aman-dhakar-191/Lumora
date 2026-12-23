@@ -112,6 +112,8 @@ class PrivateReveal(initialStyle: PrivatePullStyle) {
     /** Set by the Albums tab while it is on screen: where it is, and whether its list is at the top. */
     var albums: LayoutCoordinates? = null
     var listAtTop: () -> Boolean = { false }
+    /** Spots on the Albums tab with their own drag, where a pull must not start. */
+    var blocked: (Offset) -> Boolean = { false }
     private var albumsTop by mutableFloatStateOf(0f)
 
     fun pageOffset(density: Density): Float = if (style != PrivatePullStyle.Water) 0f else with(density) {
@@ -141,7 +143,7 @@ class PrivateReveal(initialStyle: PrivatePullStyle) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val area = albums?.takeIf { it.isAttached }?.boundsInRoot() ?: return@awaitEachGesture
-                if (!listAtTop() || down.position.x < area.left || down.position.x > area.right ||
+                if (!listAtTop() || blocked(down.position) || down.position.x < area.left || down.position.x > area.right ||
                     down.position.y < area.top || down.position.y > area.top + startBand) return@awaitEachGesture
                 albumsTop = area.top
                 var progress = 0f
