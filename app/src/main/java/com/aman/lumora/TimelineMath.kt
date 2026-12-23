@@ -125,6 +125,13 @@ class MeasuredScroll {
     }
 }
 
+/** What the scroll dot moves by when dragged along a date-sorted grid. */
+enum class ScrollStep(val label: String, val detail: String) {
+    Date("Date", "One day at a time, the slowest"),
+    Month("Month", "Across the whole list"),
+    Year("Year", "Jumps a year at a time")
+}
+
 /** A point on the timeline: the photo it starts at. Major ones are written out, the rest are dots. */
 data class TimelineMark(val item: Int, val label: String, val major: Boolean)
 
@@ -165,6 +172,29 @@ object TimelineMarks {
                 TimelineMark(item, if (firstOfYear) year.toString() else "", major = firstOfYear)
             }
         }
+    }
+
+    /** "12 December 2026". */
+    fun dayLabel(seconds: Long, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault()): String {
+        if (seconds <= 0L) return "Date unknown"
+        return Instant.ofEpochSecond(seconds).atZone(zone).format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", locale))
+    }
+
+    fun yearLabel(seconds: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+        if (seconds <= 0L) "Date unknown" else Instant.ofEpochSecond(seconds).atZone(zone).year.toString()
+
+    /** The photos that start each new day, or each new year. */
+    fun stops(count: Int, secondsOf: (Int) -> Long, byYear: Boolean, zone: ZoneId = ZoneId.systemDefault()): List<Int> {
+        val stops = ArrayList<Int>()
+        var last: Long? = null
+        for (i in 0 until count) {
+            val seconds = secondsOf(i)
+            val part = if (seconds <= 0L) Long.MIN_VALUE else Instant.ofEpochSecond(seconds).atZone(zone).let {
+                if (byYear) it.year.toLong() else it.toLocalDate().toEpochDay()
+            }
+            if (part != last) { stops += i; last = part }
+        }
+        return stops
     }
 
     fun letter(name: String): String =

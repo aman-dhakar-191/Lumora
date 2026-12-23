@@ -64,6 +64,14 @@ class TimelineMathTest {
         assertEquals("March 2026", TimelineMarks.monthLabel(dates[0], ZoneOffset.UTC, Locale.US))
     }
 
+    @Test fun stopsStartEachDayOrYear() {
+        val dates = listOf(day(2026, 3), day(2026, 3), day(2026, 1), day(2025, 12))
+        assertEquals(listOf(0, 2, 3), TimelineMarks.stops(dates.size, { dates[it] }, byYear = false, ZoneOffset.UTC))
+        assertEquals(listOf(0, 3), TimelineMarks.stops(dates.size, { dates[it] }, byYear = true, ZoneOffset.UTC))
+        assertEquals("15 March 2026", TimelineMarks.dayLabel(dates[0], ZoneOffset.UTC, Locale.US))
+        assertEquals("2025", TimelineMarks.yearLabel(dates[3], ZoneOffset.UTC))
+    }
+
     @Test fun letterMarks() {
         val names = listOf("2024.jpg", "apple", "Avocado", "banana")
         assertEquals(listOf("#", "A", "B"), TimelineMarks.letters(names.size) { names[it] }.map { it.label })

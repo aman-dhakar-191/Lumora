@@ -10,6 +10,7 @@ class LumoraApplication : Application(), ImageLoaderFactory {
         ImageLoader.Builder(this)
             .components {
                 add(MediaThumbnailFetcher.Factory())
+                add(LocalTileFetcher.Factory())
                 add(VideoFrameDecoder.Factory())
             }
             .build()

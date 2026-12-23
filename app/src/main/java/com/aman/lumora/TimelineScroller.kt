@@ -1,5 +1,6 @@
 package com.aman.lumora
 
+import android.content.Context
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -60,26 +61,81 @@ interface TimelineSource {
     fun label(): String? = null
     /** Points to draw down the side while dragging, each with its place from 0 to 1. */
     fun marks(): List<Pair<Float, TimelineMark>> = emptyList()
+    /** Set when a drag moves in whole days or years instead of smoothly. */
+    fun stepper(): TimelineStepper? = null
+}
+
+/**
+ * The stops of a drag that moves by day or year. With [relative] each stop takes a fixed stretch of
+ * finger travel; otherwise the finger points at a place on the list and the stop there is shown.
+ */
+class TimelineStepper(
+    val relative: Boolean,
+    val count: Int,
+    val current: () -> Int,
+    val label: (Int) -> String,
+    val fractionOf: (Int) -> Float,
+    val scrollTo: suspend (Int) -> Unit
+)
+
+/** The app-wide choice of what the scroll dot moves by. */
+object ScrollStepSetting {
+    private const val PREFS = "lumora_settings"
+    private const val KEY = "scroll_step"
+    @Volatile private var state: MutableState<ScrollStep>? = null
+
+    private fun holder(context: Context): MutableState<ScrollStep> = state ?: synchronized(this) {
+        state ?: mutableStateOf(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+            .let { saved -> ScrollStep.entries.firstOrNull { it.name == saved } ?: ScrollStep.Month }).also { state = it }
+    }
+
+    fun current(context: Context): ScrollStep = holder(context).value
+
+    fun set(context: Context, step: ScrollStep) {
+        holder(context).value = step
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, step.name).apply()
+    }
 }
 
 /** The words for a photo grid, by position among its photos. */
-class TimelineLabels(val at: (Int) -> String, val marks: () -> List<TimelineMark>)
+class TimelineLabels(
+    val at: (Int) -> String,
+    val marks: () -> List<TimelineMark>,
+    val step: ScrollStep = ScrollStep.Month,
+    /** The photos a drag stops at, when [step] is by date or year. */
+    val stops: (() -> List<Int>)? = null
+)
 
 /** Dates, first letters or sizes, following how the grid is sorted. */
 @Composable
 fun <T> rememberTimelineLabels(items: List<T>, sort: GridSort?, accessors: GridSort.Accessors<T>): TimelineLabels? {
     val context = LocalContext.current
-    return remember(items, sort, accessors) {
+    val step = ScrollStepSetting.current(context)
+    return remember(items, sort, accessors, step) {
         when {
             sort == null -> null
             sort.field.isDate -> {
                 val seconds = { i: Int -> sort.dayOf(items[i], accessors) ?: 0L }
-                TimelineLabels({ TimelineMarks.monthLabel(seconds(it)) }) { TimelineMarks.dates(items.size, seconds) }
+                TimelineLabels(
+                    at = {
+                        when (step) {
+                            ScrollStep.Date -> TimelineMarks.dayLabel(seconds(it))
+                            ScrollStep.Month -> TimelineMarks.monthLabel(seconds(it))
+                            ScrollStep.Year -> TimelineMarks.yearLabel(seconds(it))
+                        }
+                    },
+                    marks = { TimelineMarks.dates(items.size, seconds) },
+                    step = step,
+                    stops = if (step == ScrollStep.Month) null
+                        else ({ TimelineMarks.stops(items.size, seconds, byYear = step == ScrollStep.Year) })
+                )
             }
-            sort.field == SortField.Name -> TimelineLabels({ TimelineMarks.letter(accessors.name(items[it])) }) {
-                TimelineMarks.letters(items.size) { accessors.name(items[it]) }
-            }
-            else -> TimelineLabels({ android.text.format.Formatter.formatShortFileSize(context, accessors.size(items[it])) }) { emptyList() }
+            sort.field == SortField.Name -> TimelineLabels(
+                at = { TimelineMarks.letter(accessors.name(items[it])) },
+                marks = { TimelineMarks.letters(items.size) { accessors.name(items[it]) } })
+            else -> TimelineLabels(
+                at = { android.text.format.Formatter.formatShortFileSize(context, accessors.size(items[it])) },
+                marks = { emptyList() })
         }
     }
 }
@@ -150,6 +206,28 @@ private class PhotoGridSource(
         if (count == 0) return null
         val item = if (!grid.canScrollForward && grid.canScrollBackward) count - 1 else model.itemAtIndex(grid.firstVisibleItemIndex)
         return labels?.at?.invoke(item.coerceIn(0, count - 1))
+    }
+
+    override fun stepper(): TimelineStepper? {
+        val words = labels ?: return null
+        val stops = words.stops?.invoke().orEmpty()
+        if (stops.isEmpty()) return null
+        val model = model() ?: return null
+        val range = range(model).coerceAtLeast(1f)
+        return TimelineStepper(
+            relative = words.step == ScrollStep.Date,
+            count = stops.size,
+            current = {
+                val item = model.itemAtIndex(grid.firstVisibleItemIndex)
+                stops.indexOfLast { it <= item }.coerceAtLeast(0)
+            },
+            label = { words.at(stops[it]) },
+            fractionOf = { (model.offsetOfItem(stops[it]) / range).coerceIn(0f, 1f) },
+            scrollTo = {
+                val (index, offset) = model.at(model.offsetOfItem(stops[it]))
+                grid.scrollToItem(index, offset)
+            }
+        )
     }
 
     override fun marks(): List<Pair<Float, TimelineMark>> {
@@ -270,12 +348,25 @@ fun BoxScope.TimelineScroller(source: TimelineSource, area: TimelineThumbArea? =
     var finger by remember { mutableFloatStateOf(0f) }
     val thumb = 48.dp
     val thumbPx = with(LocalDensity.current) { thumb.toPx() }
-    fun thumbTop() = ((if (dragging) finger else source.fraction) * (height - thumbPx).coerceAtLeast(0f))
+    // Set for the length of a drag that moves by date or year.
+    var stepper by remember(source) { mutableStateOf<TimelineStepper?>(null) }
+    var stop by remember(source) { mutableIntStateOf(0) }
+    val stopTravel = with(LocalDensity.current) { 14.dp.toPx() }
+    // Moving by date is slower than the finger, so the dot stays where the list really is.
+    fun thumbTop() = ((if (dragging && stepper?.relative != true) finger else source.fraction) * (height - thumbPx).coerceAtLeast(0f))
     LaunchedEffect(dragging, source) {
-        if (dragging) snapshotFlow { finger }.collect { source.scrollTo(it) }
+        if (!dragging) return@LaunchedEffect
+        val steps = stepper
+        if (steps == null) snapshotFlow { finger }.collect { source.scrollTo(it) }
+        else {
+            var shownStop = steps.current()
+            snapshotFlow { stop }.collect { if (it != shownStop) { shownStop = it; steps.scrollTo(it) } }
+        }
     }
     val marks = remember(dragging, source) { if (dragging) source.marks() else emptyList() }
-    val label by remember(source) { derivedStateOf { if (dragging) source.label() else null } }
+    val label by remember(source) {
+        derivedStateOf { if (!dragging) null else stepper?.let { it.label(stop) } ?: source.label() }
+    }
     LaunchedEffect(label) { if (label != null) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
 
     Box(Modifier.matchParentSize().graphicsLayer { this.alpha = alpha }) {
@@ -296,6 +387,11 @@ fun BoxScope.TimelineScroller(source: TimelineSource, area: TimelineThumbArea? =
                             val down = awaitFirstDown(requireUnconsumed = false)
                             down.consume()
                             finger = source.fraction
+                            val steps = source.stepper()
+                            val from = steps?.current() ?: 0
+                            var travelled = 0f
+                            stepper = steps
+                            stop = from
                             dragging = true
                             try {
                                 while (true) {
@@ -303,7 +399,13 @@ fun BoxScope.TimelineScroller(source: TimelineSource, area: TimelineThumbArea? =
                                     val change = event.changes.firstOrNull { it.id == down.id }
                                     if (change == null || !change.pressed) break
                                     val span = (height - thumbPx).coerceAtLeast(1f)
-                                    finger = (finger + change.positionChange().y / span).coerceIn(0f, 1f)
+                                    val moved = change.positionChange().y
+                                    finger = (finger + moved / span).coerceIn(0f, 1f)
+                                    if (steps != null && moved != 0f) {
+                                        travelled += moved
+                                        stop = if (steps.relative) (from + (travelled / stopTravel).roundToInt()).coerceIn(0, steps.count - 1)
+                                            else (0 until steps.count).lastOrNull { steps.fractionOf(it) <= finger } ?: 0
+                                    }
                                     event.changes.forEach { it.consume() }
                                 }
                             } finally {
