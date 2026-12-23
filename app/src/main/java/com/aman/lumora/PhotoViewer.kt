@@ -644,7 +644,7 @@ fun PhotoViewer(
         media = { photo ->
             // The tile's cached thumbnail shows at once, so the photo can animate while the full one loads.
             val painter = rememberAsyncImagePainter(remember(photo.key) {
-                ImageRequest.Builder(context).data(photo.uri)
+                ImageRequest.Builder(context).data(photo.uri).fullQuality()
                     .placeholderMemoryCacheKey(locator?.thumbnailKey(photo.key)).build()
             })
             ViewerMedia(painter)
