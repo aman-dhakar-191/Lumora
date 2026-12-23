@@ -1,6 +1,15 @@
 package com.aman.lumora
 
 import androidx.compose.animation.core.Animatable
+import kotlin.math.sin
+import kotlin.math.PI
+import androidx.compose.ui.graphics.Path
+import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -38,13 +47,14 @@ import kotlin.math.hypot
 
 /** How the pull-down into Private Space looks. Chosen in Private Space's own settings. */
 enum class PrivatePullStyle(val key: String) {
-    /** The whole page slides down, with the lock waiting behind it. */
-    Sheet("sheet"),
+    /** The page slides down and the space it uncovers fills with colour, the lock riding in it. */
+    Water("water"),
     /** A lock tile fills as you pull, then becomes the lock as Private Space opens around it. */
     Fill("fill");
 
     companion object {
-        fun of(key: String?) = entries.firstOrNull { it.key == key } ?: Sheet
+        /** Water took the place of the first Sheet style, so a saved "sheet" reads as Water too. */
+        fun of(key: String?) = entries.firstOrNull { it.key == key } ?: Water
     }
 }
 
@@ -58,14 +68,19 @@ object PrivatePullMath {
     /** What follows the finger moves less and less the further the pull goes. */
     fun stretch(pull: Float, max: Float) = max * (1f - exp(-1.1f * pull.coerceAtLeast(0f)))
 
-    /** Sheet: how far down the page is, from held by the finger ([open] 0) to gone ([open] 1). */
+    /** Water: how far down the page is, from held by the finger ([open] 0) to gone ([open] 1). */
     fun sheetOffset(pull: Float, open: Float, max: Float, height: Float) =
         mix(stretch(pull, max), height, open).coerceIn(0f, height.coerceAtLeast(0f))
 
-    /** Sheet: the lock sits in the middle of the uncovered strip, and ends at [rest] once the page is gone. */
-    fun sheetLockY(offset: Float, height: Float, rest: Float): Float {
+    /** Water: how much of the page's status bar strip ([top]) is cut off once it has moved [offset]. */
+    fun pageLift(offset: Float, top: Float, full: Float): Float =
+        if (top <= 0f) 0f else top * (offset / maxOf(full, top)).coerceIn(0f, 1f)
+
+    /** Water: the lock sits midway between the status bar ([top]) and the page's edge, and ends at
+     * [rest] once the page is gone. */
+    fun sheetLockY(offset: Float, height: Float, rest: Float, top: Float): Float {
         val gone = if (height > 0f) (offset / height).coerceIn(0f, 1f) else 0f
-        return mix(offset / 2f, rest, gone * gone)
+        return mix((offset + top) / 2f, rest, gone * gone)
     }
 
     /** The title and buttons appear only near the end, so they never sit on top of the gallery. */
@@ -99,8 +114,8 @@ class PrivateReveal(initialStyle: PrivatePullStyle) {
     var listAtTop: () -> Boolean = { false }
     private var albumsTop by mutableFloatStateOf(0f)
 
-    fun pageOffset(density: Density): Float = if (style != PrivatePullStyle.Sheet) 0f else with(density) {
-        PrivatePullMath.sheetOffset(if (follow) pull.value else 0f, open.value, 300.dp.toPx(), height.toFloat())
+    fun pageOffset(density: Density): Float = if (style != PrivatePullStyle.Water) 0f else with(density) {
+        PrivatePullMath.sheetOffset(if (follow) pull.value else 0f, open.value, 230.dp.toPx(), height.toFloat())
     }
 
     /** Fill: the album list makes room for the tile. */
@@ -197,3 +212,48 @@ fun PullLockTile(reveal: PrivateReveal, modifier: Modifier = Modifier) {
         }
     }
 }
+
+/**
+ * Water: the colour that fills the uncovered space from the page's edge upwards as the pull goes,
+ * then thins out as Private Space takes the screen. Drawn behind the lock.
+ */
+@Composable
+fun PullWater(reveal: PrivateReveal) {
+    val shown by remember(reveal) {
+        derivedStateOf {
+            val open = reveal.open.value
+            // Only for a pull: opened from a button or a share there is nothing to fill.
+            reveal.style == PrivatePullStyle.Water && reveal.follow && open < 0.6f &&
+                (if (open > 0f) reveal.fromPull else reveal.pull.value > 0f)
+        }
+    }
+    if (!shown) return
+    val phase by rememberInfiniteTransition(label = "pullWave").animateFloat(0f, (2 * PI).toFloat(),
+        infiniteRepeatable(tween(1400, easing = LinearEasing)), label = "pullPhase")
+    val water = LumoraColors.Accent
+    Canvas(Modifier.fillMaxSize()) {
+        val offset = reveal.pageOffset(this)
+        if (offset <= 0f) return@Canvas
+        val open = reveal.open.value
+        val level = if (open > 0f) 1f else reveal.pull.value.coerceIn(0f, 1f)
+        val wave = if (level < 0.02f || level > 0.98f) 0f else 5.dp.toPx()
+        val top = offset * (1f - level)
+        // Runs on under the page's rounded corners.
+        val bottom = offset + 28.dp.toPx()
+        val path = Path().apply {
+            moveTo(0f, bottom)
+            for (step in 0..24) lineTo(size.width * step / 24f, top + wave * sin(phase + 2 * PI.toFloat() * step / 24f))
+            lineTo(size.width, bottom)
+            close()
+        }
+        drawPath(path, water, alpha = 0.32f * (1f - (open * 1.8f).coerceIn(0f, 1f)))
+    }
+}
+
+/** The sliding page's outline: rounded at the top, starting [lift] down its own layer. */
+class SlidingPageShape(private val lift: Float, private val radius: Float) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline =
+        Outline.Rounded(RoundRect(Rect(0f, lift, size.width, size.height),
+            topLeft = CornerRadius(radius), topRight = CornerRadius(radius)))
+}
+

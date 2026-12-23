@@ -1,5 +1,6 @@
 package com.aman.lumora
 
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -160,7 +161,10 @@ fun PrivateSpaceScreen(
 
     SideEffect { reveal?.unlocked = unlocked }
 
-    Box(Modifier.fillMaxSize().background(LumoraColors.Background).statusBarsPadding().navigationBarsPadding()) {
+    Box(Modifier.fillMaxSize().background(LumoraColors.Background)) {
+        // Behind the content and up under the status bar, where the page has just left.
+        if (!unlocked && reveal != null) PullWater(reveal)
+        Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         if (!unlocked) LockedView(availability, lockError, onUnlock = ::unlock, onClose = onClose,
             onOpenSettings = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }, reveal = reveal)
         else {
@@ -175,18 +179,21 @@ fun PrivateSpaceScreen(
                     onIncomingHandled = onIncomingHandled, onOriginalsChanged = onOriginalsChanged)
             }
         }
+        }
     }
 }
 
 /**
- * What the Sheet pull uncovers: the locked screen itself, so it is already in place when the page
+ * What the Water pull uncovers: the locked screen itself, so it is already in place when the page
  * has slid away. It holds nothing private.
  */
 @Composable
 fun PrivatePullBackdrop(reveal: PrivateReveal) {
-    Box(Modifier.fillMaxSize().background(LumoraColors.Background).statusBarsPadding().navigationBarsPadding()
-        .clearAndSetSemantics {}) {
-        LockedView(PrivateSpaceLock.Availability.Ready, null, onUnlock = {}, onClose = {}, onOpenSettings = {}, reveal = reveal)
+    Box(Modifier.fillMaxSize().background(LumoraColors.Background).clearAndSetSemantics {}) {
+        PullWater(reveal)
+        Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            LockedView(PrivateSpaceLock.Availability.Ready, null, onUnlock = {}, onClose = {}, onOpenSettings = {}, reveal = reveal)
+        }
     }
 }
 
@@ -242,7 +249,7 @@ private fun LockedView(
 @Composable
 private fun LockBadge(reveal: PrivateReveal?) {
     val hot by remember(reveal) {
-        derivedStateOf { reveal != null && reveal.style == PrivatePullStyle.Sheet && reveal.armed && reveal.open.value < 0.25f }
+        derivedStateOf { reveal != null && reveal.style == PrivatePullStyle.Water && reveal.armed && reveal.open.value < 0.25f }
     }
     // Fill: how much the badge still looks like the tile it came from (1) rather than the lock (0).
     val tile by remember(reveal) {
@@ -251,6 +258,13 @@ private fun LockBadge(reveal: PrivateReveal?) {
         }
     }
     val opened = reveal != null && reveal.armed && tile > 0.5f
+    // Water: the lock floats bare in the water while pulling; its circle comes in as the page leaves.
+    val disc by remember(reveal) {
+        derivedStateOf {
+            if (reveal != null && reveal.style == PrivatePullStyle.Water) (reveal.open.value * 2f).coerceIn(0f, 1f) else 1f
+        }
+    }
+    val statusTop = WindowInsets.statusBars.getTop(LocalDensity.current).toFloat()
     Box(Modifier.size(88.dp).onGloballyPositioned { reveal?.lockRestY = it.positionInRoot().y + it.size.height / 2f }) {
         Box(Modifier.fillMaxSize().graphicsLayer {
             clip = true
@@ -265,9 +279,12 @@ private fun LockBadge(reveal: PrivateReveal?) {
             if (rest <= 0f) { alpha = 0f; return@graphicsLayer }
             val y: Float
             val from: Float
-            if (state.style == PrivatePullStyle.Sheet) {
-                y = PrivatePullMath.sheetLockY(state.pageOffset(this), state.height.toFloat(), rest)
-                from = 0.4f + 0.25f * state.pull.value.coerceIn(0f, 1f)
+            if (state.style == PrivatePullStyle.Water) {
+                val offset = state.pageOffset(this)
+                y = PrivatePullMath.sheetLockY(offset, state.height.toFloat(), rest, statusTop)
+                from = 0.45f + 0.2f * state.pull.value.coerceIn(0f, 1f)
+                // It appears once the uncovered space is tall enough to hold it.
+                if (open == 0f) alpha = ((offset - 40.dp.toPx()) / 40.dp.toPx()).coerceIn(0f, 1f)
             } else {
                 y = state.originY(this) + (rest - state.originY(this)) * open
                 // The tile's size, popped if it was full when let go.
@@ -276,15 +293,9 @@ private fun LockBadge(reveal: PrivateReveal?) {
             translationY = y - rest
             val scale = from + (1f - from) * open
             scaleX = scale; scaleY = scale
-        }.background(if (hot) LumoraColors.Accent else lerp(LumoraColors.SurfaceHigh, LumoraColors.Accent, tile)),
+        }.background(if (hot) LumoraColors.Accent
+            else lerp(LumoraColors.SurfaceHigh, LumoraColors.Accent, tile).copy(alpha = disc)),
             contentAlignment = Alignment.Center) {
-            if (reveal != null && reveal.style == PrivatePullStyle.Sheet) {
-                val showRing by remember(reveal) { derivedStateOf { reveal.open.value < 1f && !hot } }
-                if (showRing) CircularProgressIndicator(
-                    progress = { if (reveal.open.value > 0f) 1f - reveal.open.value else reveal.pull.value.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxSize(), strokeWidth = 3.dp, color = LumoraColors.Accent,
-                    trackColor = Color.Transparent)
-            }
             Icon(if (hot || opened) Icons.Rounded.LockOpen else Icons.Rounded.Lock, null,
                 tint = if (hot) LumoraColors.OnAccent else lerp(LumoraColors.Accent, LumoraColors.OnAccent, tile),
                 modifier = Modifier.size(40.dp))
@@ -1382,7 +1393,7 @@ private fun PullStyleCard(current: PrivatePullStyle, onSelect: (PrivatePullStyle
         Text("Pull-down animation", color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         listOf(
-            Triple(PrivatePullStyle.Sheet, "Sheet", "The whole page slides down to show the lock."),
+            Triple(PrivatePullStyle.Water, "Water", "The page slides down and the space above it fills with colour."),
             Triple(PrivatePullStyle.Fill, "Fill", "A lock tile fills as you pull, then becomes the lock.")
         ).forEach { (style, title, body) ->
             Row(Modifier.fillMaxWidth().selectable(selected = current == style, role = Role.RadioButton) { onSelect(style) }
