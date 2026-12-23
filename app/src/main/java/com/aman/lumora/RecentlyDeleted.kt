@@ -43,7 +43,6 @@ object BinRules {
     /** Android's own bin renames files to `.trashed-<expiry>-name`; show the name the owner knows. */
     fun cleanTrashedName(name: String) = name.replace(Regex("^\\.trashed-\\d+-"), "")
 
-    /** Android sets a binned item to expire 30 days after it went in, so that is when it was deleted. */
     /**
      * True when Android's own prompt is the one question for a change, so Lumora adds none. With All
      * files access Lumora changes phone items itself, and Android's prompt can't be relied on to show.
@@ -52,6 +51,7 @@ object BinRules {
     fun androidAsks(hasPhoneItems: Boolean, androidBin: Boolean, allFilesAccess: Boolean, purge: Boolean) =
         hasPhoneItems && androidBin && (purge || !allFilesAccess)
 
+    /** Android sets a binned item to expire 30 days after it went in, so that is when it was deleted. */
     fun deletedAtFromExpiry(expiresSeconds: Long, nowSeconds: Long) =
         if (expiresSeconds > 0) minOf(expiresSeconds - ANDROID_KEEP_DAYS * DAY, nowSeconds) else nowSeconds
 
