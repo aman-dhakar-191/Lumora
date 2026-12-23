@@ -484,9 +484,14 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     val lib = library ?: Library()
     val photoByKey = remember(photos) { photos.associateBy { it.key } }
     val coverChoices = albumCovers.toMap()
-    val deviceAlbumsBase = remember(photos, lib.lumoraOnly) {
+    val deviceAlbumsBase = remember(photos, lib.lumoraOnly, lib.albums) {
         val lumoraOnlyKeys = lib.lumoraOnly.map { it.key }.toSet()
-        photos.groupBy { it.albumKey }.map { (key, items) ->
+        // A Lumora album's own folder (Pictures/Lumora/<album>) is that album, so it isn't listed
+        // again as a phone album while everything in it belongs to the album.
+        val albumFolders = lib.albums.mapNotNull { a -> a.folder?.let { it.trim('/').lowercase() to a.items.toSet() } }.toMap()
+        photos.groupBy { it.albumKey }.mapNotNull { (key, items) ->
+            val members = albumFolders[items.first().relativePath.trim('/').lowercase()]
+            if (members != null && items.all { it.key in members }) return@mapNotNull null
             AlbumSummary(key, items.first().albumName, items,
                 if (key in lumoraOnlyKeys) AlbumSummary.Kind.LumoraOnly else AlbumSummary.Kind.Device, items.first().folderPath,
                 relativePath = items.first().relativePath, volume = items.first().volume)
@@ -670,8 +675,10 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     val hiddenRemoveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { outcome ->
         val (result, target) = pendingHiddenRemoval ?: return@rememberLauncherForActivityResult
         pendingHiddenRemoval = null
-        if (outcome.resultCode == Activity.RESULT_OK) toast(PhoneAlbums.summary(result, target, move = true))
-        else toast(PhoneAlbums.summary(result.copy(done = result.done - result.removeAfter.size,
+        if (outcome.resultCode == Activity.RESULT_OK) {
+            updateLibrary { it.removeEverywhere(result.movedAfterRemoval, target.lumoraAlbumId) }
+            toast(PhoneAlbums.summary(result, target, move = true))
+        } else toast(PhoneAlbums.summary(result.copy(done = result.done - result.removeAfter.size,
             copiedInstead = result.copiedInstead + result.removeAfter.size), target, move = true) +
             " Android kept the originals because removing them wasn't allowed.")
         scope.launch { refresh() }
@@ -705,7 +712,16 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 else result
                 toast(PhoneAlbums.summary(shown, target, move))
             }
+            // Move takes items out of the album they were in, like any phone folder; Copy keeps both.
+            if (move && result.movedKeys.isNotEmpty()) updateLibrary { it.removeEverywhere(result.movedKeys, target.lumoraAlbumId) }
             refresh()
+            target.lumoraAlbumId?.let { id ->
+                val names = result.placedNames.map { it.lowercase() }.toSet()
+                val folder = target.relativePath.trim('/')
+                val keys = photos.filter { it.relativePath.trim('/').equals(folder, ignoreCase = true) && it.name.lowercase() in names }
+                    .map { it.key }
+                if (keys.isNotEmpty()) updateLibrary { it.addTo(id, keys) }
+            }
         }
     }
     // Android 11+ asks the owner once before Lumora moves photos other apps saved.
@@ -721,8 +737,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         if (granted) transferToPhoneAlbum(pending.first, pending.second, move = false)
         else toast("Lumora needs storage access to add photos to a phone album.")
     }
-    fun startPhoneTransfer(target: PhoneAlbums.Target) {
-        val items = selected.mapNotNull { photoByKey[it] }
+    fun startPhoneTransfer(target: PhoneAlbums.Target, items: List<GalleryPhoto> = selected.mapNotNull { photoByKey[it] }) {
         if (items.isEmpty()) { showAddToAlbum = false; return }
         val move = phoneAlbumMove && PhoneAlbums.canMove
         if (target.hiddenTreeUri == null && PhoneAlbums.needsLegacyWritePermission(context)) {
@@ -744,6 +759,24 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             }
         }
         transferToPhoneAlbum(items, target, move)
+    }
+    // Lumora albums copy or move like phone albums; only the place differs. Each album gets its
+    // own folder, Pictures/Lumora/<album>, the first time photos go into it.
+    fun startLumoraAlbumTransfer(albumId: String) {
+        val current = library ?: Library()
+        val album = current.albums.firstOrNull { it.id == albumId } ?: run { showAddToAlbum = false; return }
+        val chosen = selected.mapNotNull { photoByKey[it] }
+        val items = chosen.filter { it.key !in album.items }
+        if (items.isEmpty()) {
+            showAddToAlbum = false; selected.clear()
+            toast(if (chosen.size == 1) "It's already in ${album.name}." else "They're already in ${album.name}.")
+            return
+        }
+        val folder = album.folder ?: PhoneAlbums.lumoraAlbumFolder(album.name) { path ->
+            current.albums.any { it.id != album.id && it.folder.equals(path, ignoreCase = true) } ||
+                photos.any { it.relativePath.trim('/').equals(path, ignoreCase = true) && it.key !in album.items }
+        }.also { chosenFolder -> updateLibrary { it.withFolder(album.id, chosenFolder) } }
+        startPhoneTransfer(PhoneAlbums.Target(album.name, folder, lumoraAlbumId = album.id), items)
     }
 
     BackHandler(enabled = !privateOpen && (selecting || openAlbumKey != null || showAlbumVideos || showAlbumAllPhotos || showBin || searchOpen || tab != Tab.Photos)) {
@@ -802,9 +835,14 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     onRemoveFromAlbum = {
                         val id = selectionScope.lumoraAlbumId ?: return@SelectionActions
                         val count = selected.size
+                        val folder = lib.albums.firstOrNull { it.id == id }?.folder?.trim('/')
+                        val inFolder = folder != null && selected.any { key ->
+                            photoByKey[key]?.relativePath?.trim('/')?.equals(folder, ignoreCase = true) == true
+                        }
                         updateLibrary { it.removeFrom(id, selected.toList()) }
                         selected.clear()
-                        toast("Removed $count from album. The photos are still on your phone.")
+                        toast(if (inFolder) "Removed $count from album. The files are still on your phone, in $folder."
+                            else "Removed $count from album. The photos are still on your phone.")
                     }
                 )
             }
@@ -1056,11 +1094,17 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                         if (privateAlbum.sourceLumoraAlbumId == null) {
                             // A phone folder went back to where it came from; there is no Lumora album to rebuild.
                         } else if (restoredKeys.size == restoredUris.size) {
+                            val landedIn = photos.filter { it.uri in restoredUris }.map { it.relativePath.trim('/') }.distinct().singleOrNull()
                             updateLibrary { current ->
                                 val sourceId = privateAlbum.sourceLumoraAlbumId
                                 val existing = current.albums.firstOrNull { it.id == sourceId || it.name.equals(privateAlbum.name, ignoreCase = true) }
-                                if (existing != null) current.addTo(existing.id, restoredKeys)
-                                else current.createAlbum(privateAlbum.name, restoredKeys).first
+                                val next = if (existing != null) current.addTo(existing.id, restoredKeys)
+                                    else current.createAlbum(privateAlbum.name, restoredKeys).first
+                                val album = next.albums.firstOrNull { it.id == existing?.id } ?: next.albums.lastOrNull()
+                                if (album != null && album.folder == null && landedIn != null &&
+                                    landedIn.startsWith(PhoneAlbums.LUMORA_ALBUMS_FOLDER + "/", ignoreCase = true) &&
+                                    next.albums.none { it.folder.equals(landedIn, ignoreCase = true) }) next.withFolder(album.id, landedIn)
+                                else next
                             }
                             toast("${restoredKeys.size} items restored to Lumora in ${privateAlbum.name}.")
                         } else {
@@ -1219,13 +1263,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             onClose = { showAddToAlbum = false },
             onNewLumoraAlbum = { showAddToAlbum = false; newAlbumFromSelection = true },
             onNewPhoneAlbum = { newPhoneAlbumFromSelection = true },
-            onPickLumora = { album ->
-                val count = selected.size
-                updateLibrary { it.addTo(album.key.removePrefix("lumora:"), selected.toList()) }
-                showAddToAlbum = false
-                selected.clear()
-                toast("Added $count to ${album.name}")
-            },
+            onPickLumora = { album -> startLumoraAlbumTransfer(album.key.removePrefix("lumora:")) },
             onPickPhone = { album ->
                 startPhoneTransfer(PhoneAlbums.target(album, lib.lumoraOnly.firstOrNull { it.key == album.key }?.treeUri))
             }
@@ -1352,10 +1390,11 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
 
     if (createAlbum || newAlbumFromSelection) {
         NameDialog("New album", "", "Create", onDismiss = { createAlbum = false; newAlbumFromSelection = false }) { name ->
-            val items = if (newAlbumFromSelection) selected.toList() else emptyList()
-            updateLibrary { it.createAlbum(name, items).first }
-            if (newAlbumFromSelection) { toast("Added ${items.size} to $name"); selected.clear() }
+            var newId: String? = null
+            updateLibrary { current -> current.createAlbum(name).let { (next, album) -> newId = album.id; next } }
+            val fromSelection = newAlbumFromSelection
             createAlbum = false; newAlbumFromSelection = false
+            if (fromSelection) newId?.let { startLumoraAlbumTransfer(it) }
         }
     }
 
@@ -1415,7 +1454,11 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         AlertDialog(
             onDismissRequest = { deleteAlbum = null },
             title = { Text("Delete \"${album.name}\"?") },
-            text = { Text("Only the album is removed. Its ${album.items.size} photos stay on your phone and in Photos.") },
+            text = {
+                Text(if (album.folder != null) "Only the album is removed. Its ${album.items.size} photos stay on your phone, " +
+                        "in ${album.folder.trim('/')}, and in Photos."
+                    else "Only the album is removed. Its ${album.items.size} photos stay on your phone and in Photos.")
+            },
             confirmButton = {
                 TextButton(onClick = {
                     updateLibrary { it.deleteAlbum(album.id) }
@@ -1660,7 +1703,7 @@ private fun AddToAlbumScreen(
             if (canMove) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Phone albums:", color = LumoraColors.TextSecondary, fontSize = 13.sp)
+                    Text("Copy or move:", color = LumoraColors.TextSecondary, fontSize = 13.sp)
                     FilterChip(selected = !move, onClick = { onMoveChange(false) }, label = { Text("Copy") },
                         leadingIcon = if (!move) ({ Icon(Icons.Rounded.Check, null, Modifier.size(16.dp)) }) else null)
                     FilterChip(selected = move, onClick = { onMoveChange(true) }, label = { Text("Move") },
@@ -1686,10 +1729,12 @@ private fun AddToAlbumScreen(
                 }
                 item(key = "lumora-header", span = { GridItemSpan(maxLineSpan) }) {
                     Box(Modifier.padding(top = if (shownPinned.isNotEmpty()) 10.dp else 0.dp)) {
-                        PickerSectionHeader("Lumora albums", "Adds them to the album. The photos stay where they are on your phone.")
+                        PickerSectionHeader("Lumora albums",
+                            if (move) "Moves the files into the album's own folder in Pictures/Lumora."
+                            else "Saves a copy in the album's own folder in Pictures/Lumora. The originals stay where they are.")
                     }
                 }
-                if (search.isBlank()) item(key = "new-lumora") { PickerNewTile("New album", "In Lumora", Icons.Rounded.Add, onNewLumoraAlbum) }
+                if (search.isBlank()) item(key = "new-lumora") { PickerNewTile("New album", "In Pictures/Lumora", Icons.Rounded.Add, onNewLumoraAlbum) }
                 items(shownLumora, key = { it.key }) { album -> PickerAlbumTile(album) { onPickLumora(album) } }
                 item(key = "phone-header", span = { GridItemSpan(maxLineSpan) }) {
                     Box(Modifier.padding(top = 10.dp)) {

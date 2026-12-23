@@ -25,7 +25,14 @@ object PhoneAlbums {
      * (Lumora-only) album also has [hiddenTreeUri], the folder access Lumora already holds, so
      * Lumora writes there directly and never asks Android to list the new files.
      */
-    data class Target(val name: String, val relativePath: String, val volume: String = "", val hiddenTreeUri: String? = null)
+    data class Target(
+        val name: String,
+        val relativePath: String,
+        val volume: String = "",
+        val hiddenTreeUri: String? = null,
+        /** Set when the folder belongs to a Lumora album, so the files that land there join the album. */
+        val lumoraAlbumId: String? = null
+    )
 
     data class Result(
         val done: Int = 0,
@@ -37,15 +44,39 @@ object PhoneAlbums {
         /** Asked to move, but they could only be copied (for example items another app shared). */
         val copiedInstead: Int = 0,
         /** Moved into a hidden album: originals Android has to approve removing, once copied. */
-        val removeAfter: List<Uri> = emptyList()
+        val removeAfter: List<Uri> = emptyList(),
+        /** File names now in the target folder (added or already there), so a Lumora album can list them. */
+        val placedNames: List<String> = emptyList(),
+        /** Items that left their old place, so they also leave the Lumora albums that listed them there. */
+        val movedKeys: List<String> = emptyList(),
+        /** Items that leave their old place only once Android approves removing the originals. */
+        val movedAfterRemoval: List<String> = emptyList()
     )
 
     fun target(album: AlbumSummary, hiddenTreeUri: String? = null) =
         Target(album.name, album.relativePath.trim('/'), album.volume, hiddenTreeUri)
 
+    /** Where Lumora albums keep their files, so Copy and Move work as they do for phone albums. */
+    const val LUMORA_ALBUMS_FOLDER = "Pictures/Lumora"
+
+    /**
+     * A folder for a Lumora album: Pictures/Lumora/<name>, with " 2", " 3"… when [taken] says that
+     * folder already belongs to something else.
+     */
+    fun lumoraAlbumFolder(name: String, taken: (String) -> Boolean): String {
+        val clean = cleanFolderName(name).ifBlank { "Album" }
+        var candidate = "$LUMORA_ALBUMS_FOLDER/$clean"
+        var n = 2
+        while (taken(candidate)) candidate = "$LUMORA_ALBUMS_FOLDER/$clean $n".also { n++ }
+        return candidate
+    }
+
+    private fun cleanFolderName(name: String) =
+        name.replace(Regex("[\\\\/:*?\"<>|]"), " ").replace(Regex("\\s+"), " ").trim().trimStart('.').take(80).trim()
+
     /** A new phone album goes in Pictures, where every gallery looks. */
     fun newAlbumTarget(name: String): Target? {
-        val clean = name.replace(Regex("[\\\\/:*?\"<>|]"), " ").replace(Regex("\\s+"), " ").trim().trimStart('.').take(80).trim()
+        val clean = cleanFolderName(name)
         if (clean.isBlank()) return null
         return Target(clean, "Pictures/$clean")
     }
@@ -78,34 +109,41 @@ object PhoneAlbums {
         var done = 0; var skipped = 0; var needsAllFiles = 0; var copiedInstead = 0
         val failed = mutableListOf<String>()
         val removeAfter = mutableListOf<Uri>()
+        val placed = mutableListOf<String>()
+        val moved = mutableListOf<String>()
+        val movedAfterRemoval = mutableListOf<String>()
         val hiddenNames = target.hiddenTreeUri?.let { hiddenFolderNames(context, Uri.parse(it)) }
         photos.forEachIndexed { index, photo ->
             onProgress(index, photos.size)
-            if (isInFolder(photo, target)) { skipped++; return@forEachIndexed }
+            if (isInFolder(photo, target)) { skipped++; placed += photo.name; return@forEachIndexed }
             if (hiddenNames != null) {
                 if (!copyIntoHidden(context, photo, Uri.parse(target.hiddenTreeUri), hiddenNames)) { failed += photo.key; return@forEachIndexed }
                 done++
                 if (move) when {
-                    canMove && isMediaStore(photo.uri) -> removeAfter += photo.uri
-                    photo.uri.scheme == "file" -> if (!File(photo.uri.path.orEmpty()).delete()) copiedInstead++
-                    runCatching { DocumentsContract.isDocumentUri(context, photo.uri) }.getOrDefault(false) ->
-                        if (!runCatching { DocumentsContract.deleteDocument(context.contentResolver, photo.uri) }.getOrDefault(false)) copiedInstead++
+                    canMove && isMediaStore(photo.uri) -> { removeAfter += photo.uri; movedAfterRemoval += photo.key }
+                    removeOriginal(context, photo) -> moved += photo.key
                     else -> copiedInstead++
                 }
                 return@forEachIndexed
             }
             if (move && canMove && isMediaStore(photo.uri)) {
-                if (moveOne(context, photo, target)) done++ else failed += photo.key
+                val name = moveOne(context, photo, target)
+                if (name != null) { done++; placed += name; moved += photo.key } else failed += photo.key
                 return@forEachIndexed
             }
-            when (copyOne(context, photo, target)) {
-                Outcome.Done -> { done++; if (move) copiedInstead++ }
+            when (copyOne(context, photo, target, placed)) {
+                // A move from a place the media library doesn't manage (a hidden album, a file
+                // address) copies, then removes the original, so only one file is left.
+                Outcome.Done -> {
+                    done++
+                    if (move) { if (removeOriginal(context, photo)) moved += photo.key else copiedInstead++ }
+                }
                 Outcome.NeedsAllFiles -> { needsAllFiles++; failed += photo.key }
                 Outcome.Failed -> failed += photo.key
             }
         }
         onProgress(photos.size, photos.size)
-        return Result(done, skipped, failed, needsAllFiles, copiedInstead, removeAfter)
+        return Result(done, skipped, failed, needsAllFiles, copiedInstead, removeAfter, placed, moved, movedAfterRemoval)
     }
 
     /** One line for the snackbar. */
@@ -123,6 +161,14 @@ object PhoneAlbums {
     private fun were(n: Int) = if (n == 1) "1 was" else "$n were"
 
     private enum class Outcome { Done, Failed, NeedsAllFiles }
+
+    /** Deletes an original that isn't in the media library: a file address or a document. */
+    private fun removeOriginal(context: Context, photo: GalleryPhoto): Boolean = when {
+        photo.uri.scheme == "file" -> File(photo.uri.path.orEmpty()).delete()
+        runCatching { DocumentsContract.isDocumentUri(context, photo.uri) }.getOrDefault(false) ->
+            runCatching { DocumentsContract.deleteDocument(context.contentResolver, photo.uri) }.getOrDefault(false)
+        else -> false
+    }
 
     /** Names already in a hidden folder, so copies never overwrite a photo. */
     private fun hiddenFolderNames(context: Context, tree: Uri): MutableSet<String> {
@@ -159,12 +205,19 @@ object PhoneAlbums {
         } catch (_: Exception) { document.delete(); false }
     }
 
-    private fun copyOne(context: Context, photo: GalleryPhoto, target: Target): Outcome {
+    private fun copyOne(context: Context, photo: GalleryPhoto, target: Target, placed: MutableList<String>): Outcome {
         val name = fileName(photo)
-        if (Build.VERSION.SDK_INT >= 29 && runCatching { insertCopy(context, photo, target, name) }.getOrDefault(false)) return Outcome.Done
+        if (Build.VERSION.SDK_INT >= 29) {
+            val saved = runCatching { insertCopy(context, photo, target, name) }.getOrNull()
+            if (saved != null) { placed += saved; return Outcome.Done }
+        }
         // Android lets the media library write only into folders like DCIM, Pictures and Movies.
         // Other folders, WhatsApp's for example, need All files access.
-        if (canWriteFiles(context)) return if (fileCopy(context, photo, target, name)) Outcome.Done else Outcome.Failed
+        if (canWriteFiles(context)) {
+            val saved = fileCopy(context, photo, target, name) ?: return Outcome.Failed
+            placed += saved
+            return Outcome.Done
+        }
         return if (Build.VERSION.SDK_INT >= 30) Outcome.NeedsAllFiles else Outcome.Failed
     }
 
@@ -175,7 +228,7 @@ object PhoneAlbums {
     }
 
     @androidx.annotation.RequiresApi(29)
-    private fun insertCopy(context: Context, photo: GalleryPhoto, target: Target, name: String): Boolean {
+    private fun insertCopy(context: Context, photo: GalleryPhoto, target: Target, name: String): String? {
         val resolver = context.contentResolver
         val volume = target.volume.ifBlank { MediaStore.VOLUME_EXTERNAL_PRIMARY }
         val collection = if (photo.isVideo) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Images.Media.getContentUri(volume)
@@ -187,40 +240,44 @@ object PhoneAlbums {
             // Keeps the copy in its place in the timeline instead of at the top.
             if (photo.dateSeconds > 0) put(MediaStore.MediaColumns.DATE_TAKEN, photo.dateSeconds * 1000)
         }
-        val uri = resolver.insert(collection, values) ?: return false
+        val uri = resolver.insert(collection, values) ?: return null
         return try {
             val copied = resolver.openInputStream(photo.uri)?.use { input ->
                 resolver.openOutputStream(uri, "w")?.use { output -> input.copyTo(output); true }
             } ?: false
-            if (!copied) { resolver.delete(uri, null, null); return false }
+            if (!copied) { resolver.delete(uri, null, null); return null }
             resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-            true
+            // Android may rename the copy when the name is taken, so read back the name it kept.
+            resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            } ?: name
         } catch (_: Exception) {
             runCatching { resolver.delete(uri, null, null) }
-            false
+            null
         }
     }
 
-    private fun fileCopy(context: Context, photo: GalleryPhoto, target: Target, name: String): Boolean {
-        val dir = File(volumeRoot(target.volume) ?: return false, target.relativePath.trim('/'))
-        if (!dir.isDirectory && !dir.mkdirs()) return false
+    private fun fileCopy(context: Context, photo: GalleryPhoto, target: Target, name: String): String? {
+        val dir = File(volumeRoot(target.volume) ?: return null, target.relativePath.trim('/'))
+        if (!dir.isDirectory && !dir.mkdirs()) return null
         val out = uniqueFile(dir, name)
         return try {
             val copied = context.contentResolver.openInputStream(photo.uri)?.use { input ->
                 out.outputStream().use { input.copyTo(it) }; true
             } ?: false
-            if (!copied) { out.delete(); return false }
+            if (!copied) { out.delete(); return null }
             if (photo.dateSeconds > 0) out.setLastModified(photo.dateSeconds * 1000)
             LumoraOnlyFolders.scanAndWait(context, listOf(out.absolutePath))
-            true
+            out.name
         } catch (_: Exception) {
             out.delete()
-            false
+            null
         }
     }
 
-    private fun moveOne(context: Context, photo: GalleryPhoto, target: Target): Boolean {
-        if (target.volume.isNotBlank() && photo.volume.isNotBlank() && target.volume != photo.volume) return false
+    /** Moves one library item and returns its name in the new folder, or null when it couldn't. */
+    private fun moveOne(context: Context, photo: GalleryPhoto, target: Target): String? {
+        if (target.volume.isNotBlank() && photo.volume.isNotBlank() && target.volume != photo.volume) return null
         val name = freeName(context, target, fileName(photo))
         val viaMediaStore = runCatching {
             context.contentResolver.update(photo.uri, ContentValues().apply {
@@ -228,16 +285,16 @@ object PhoneAlbums {
                 if (name != photo.name) put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             }, null, null) > 0
         }.getOrDefault(false)
-        if (viaMediaStore) return true
-        if (!LumoraOnlyFolders.hasAllFilesAccess() || photo.relativePath.isBlank()) return false
-        val root = volumeRoot(photo.volume) ?: return false
+        if (viaMediaStore) return name
+        if (!LumoraOnlyFolders.hasAllFilesAccess() || photo.relativePath.isBlank()) return null
+        val root = volumeRoot(photo.volume) ?: return null
         val source = File(File(root, photo.relativePath.trim('/')), photo.name)
-        val dir = File(volumeRoot(target.volume) ?: return false, target.relativePath.trim('/'))
-        if (!source.isFile || (!dir.isDirectory && !dir.mkdirs())) return false
+        val dir = File(volumeRoot(target.volume) ?: return null, target.relativePath.trim('/'))
+        if (!source.isFile || (!dir.isDirectory && !dir.mkdirs())) return null
         val dest = uniqueFile(dir, photo.name)
-        if (!source.renameTo(dest)) return false
+        if (!source.renameTo(dest)) return null
         LumoraOnlyFolders.scanAndWait(context, listOf(source.absolutePath, dest.absolutePath))
-        return true
+        return dest.name
     }
 
     /** A name not yet used in the target folder, checked on disk and in the media library. */
