@@ -946,6 +946,8 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             if (privateShown && !privateInstantClose && motion.screens) {
                 // The way out is the way in, backwards. The style may just have been changed.
                 reveal.style = PrivateSpaceSettings.pullStyle(context)
+                // Only the locked screen has a lock to turn back into the tile.
+                if (reveal.unlocked) reveal.fromPull = false
                 reveal.pull.snapTo(if (reveal.style == PrivatePullStyle.Fill && reveal.fromPull) 1f else 0f)
                 reveal.open.animateTo(0f, tween(320, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
                 privateShown = false
@@ -958,6 +960,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             }
             reveal.armed = false
             reveal.fromPull = false
+            reveal.unlocked = false
         }
     }
     val pullGesture = if (privateMounted) Modifier else reveal.gesture(
