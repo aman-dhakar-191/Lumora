@@ -3,7 +3,6 @@ package com.aman.lumora
 import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -52,9 +51,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-/** The same springs a photo uses to grow out of its tile and shrink back into it. */
-private val OpenMotion: AnimationSpec<Float> = spring(dampingRatio = 0.86f, stiffness = 380f)
-private val CloseMotion: AnimationSpec<Float> = spring(dampingRatio = 0.9f, stiffness = 420f)
+/** The same spring a photo uses to grow out of its tile and shrink back into it. */
+private val OpenMotion: AnimationSpec<Float> = Springs.slow(0.002f)
+private val CloseMotion: AnimationSpec<Float> = Springs.slow(0.005f)
 
 /** One open or close in flight. [shot] is the screen being left behind (open) or shrinking away (close). */
 private class Moving(val shot: ImageBitmap) {

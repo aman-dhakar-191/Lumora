@@ -277,10 +277,10 @@ fun <T> MediaViewer(
             }
             heroTile = toLocal(locator?.boundsOnScreen(key))
             if (heroTile != null) {
-                val motion: AnimationSpec<Float> = spring(dampingRatio = 0.9f, stiffness = 420f)
+                // The viewer stays up until both arrive, so they stop once nothing visible is left.
                 coroutineScope {
-                    launch { reveal.animateTo(0f, motion) }
-                    launch { dragY.animateTo(0f, motion) }
+                    launch { reveal.animateTo(0f, Springs.slow(0.005f)) }
+                    launch { dragY.animateTo(0f, Springs.slow(1f)) }
                 }
             } else reveal.animateTo(0f, tween(170))
             currentOnClose()
@@ -293,7 +293,7 @@ fun <T> MediaViewer(
         if (!animate) { reveal.snapTo(1f); return@LaunchedEffect }
         heroTile = toLocal(locator?.boundsOnScreen(initialKey))
         val motion: AnimationSpec<Float> =
-            if (heroTile != null) spring(dampingRatio = 0.86f, stiffness = 380f) else tween(200)
+            if (heroTile != null) Springs.slow(0.002f) else tween(200)
         reveal.animateTo(1f, motion)
     }
 
@@ -435,10 +435,10 @@ fun <T> MediaViewer(
                                             else -> total > 0f && (total >= threshold || v > flingSpeed)
                                         }
                                         if (shouldClose) close()
-                                        else scope.launch { dragY.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 500f)) }
+                                        else scope.launch { dragY.animateTo(0f, Springs.default(1f)) }
                                     },
                                     onDragCancel = {
-                                        scope.launch { dragY.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 500f)) }
+                                        scope.launch { dragY.animateTo(0f, Springs.default(1f)) }
                                     }
                                 )
                             }
