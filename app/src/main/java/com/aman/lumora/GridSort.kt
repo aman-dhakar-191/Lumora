@@ -14,7 +14,14 @@ enum class SortField(val label: String, val isDate: Boolean, val defaultDescendi
     Added("Date added", true, true),
     Captured("Capture date", true, true),
     Name("Filename", false, false),
-    Size("File size", false, true)
+    Size("File size", false, true);
+
+    /** What a direction means for this field, as the sort sheet names it. */
+    fun orderLabel(descending: Boolean): String = when (this) {
+        Added, Captured -> if (descending) "Newest first" else "Oldest first"
+        Name -> if (descending) "Z to A" else "A to Z"
+        Size -> if (descending) "Largest first" else "Smallest first"
+    }
 }
 
 /**

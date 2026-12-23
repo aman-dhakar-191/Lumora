@@ -13,22 +13,26 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Sort
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +46,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -64,32 +69,40 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
 
-// ---- Sort menu ---------------------------------------------------------------------------------------
+// ---- Sort sheet --------------------------------------------------------------------------------------
 
-/**
- * The sort button over a photo grid. The current choice is highlighted with an arrow showing
- * which way round it goes; tapping it again flips the arrow.
- */
+/** The sort button over a photo grid. It opens a sheet with what to sort by and which way round. */
 @Composable
 fun GridSortButton(sort: GridSort, onChange: (GridSort) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    Box {
-        IconButton(onClick = { open = true }) { Icon(Icons.Rounded.Sort, "Sort", tint = LumoraColors.TextPrimary) }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+    IconButton(onClick = { open = true }) { Icon(Icons.Rounded.Sort, "Sort", tint = LumoraColors.TextPrimary) }
+    if (open) SortSheet(sort, onChange) { open = false }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SortSheet(sort: GridSort, onChange: (GridSort) -> Unit, onDismiss: () -> Unit) {
+    ActionSheet("Sort by", onDismiss, fullHeight = true) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
             SortField.entries.forEach { field ->
-                val current = field == sort.field
-                DropdownMenuItem(
-                    text = {
-                        Text(field.label, color = if (current) LumoraColors.Accent else LumoraColors.TextPrimary,
-                            fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal)
-                    },
-                    onClick = { onChange(sort.pick(field)); if (!current) open = false },
-                    leadingIcon = {
-                        if (current) Icon(if (sort.descending) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
-                            if (sort.descending) "Descending" else "Ascending", tint = LumoraColors.Accent)
-                        else Spacer(Modifier.size(24.dp))
-                    }
-                )
+                SheetChoice(field.label, field == sort.field) { if (field != sort.field) onChange(sort.pick(field)) }
+            }
+            HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 12.dp), color = LumoraColors.Outline)
+            // The usual way round for this field comes first.
+            val orders = listOf(sort.field.defaultDescending, !sort.field.defaultDescending)
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+                orders.forEachIndexed { index, descending ->
+                    SegmentedButton(
+                        selected = sort.descending == descending,
+                        onClick = { onChange(sort.copy(descending = descending)) },
+                        shape = SegmentedButtonDefaults.itemShape(index, orders.size),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        colors = SegmentedButtonDefaults.colors(
+                            activeContainerColor = LumoraColors.Accent, activeContentColor = LumoraColors.OnAccent,
+                            activeBorderColor = LumoraColors.Accent, inactiveContainerColor = Color.Transparent,
+                            inactiveContentColor = LumoraColors.TextPrimary)
+                    ) { Text(sort.field.orderLabel(descending), maxLines = 1) }
+                }
             }
         }
     }

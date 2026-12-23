@@ -81,6 +81,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -227,12 +228,14 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     var lastTab by remember { mutableStateOf(Tab.Photos) }
     var searchOpen by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
     var mediaFilter by remember { mutableStateOf("Home") }
     var showAlbumVideos by remember { mutableStateOf(false) }
     var showAlbumAllPhotos by remember { mutableStateOf(false) }
     var openAlbumKey by remember { mutableStateOf<String?>(null) }
     var viewer by remember { mutableStateOf<Pair<List<GalleryPhoto>, String>?>(null) }
     val thumbnailLocator = remember { ThumbnailLocator() }
+    LaunchedEffect(viewer != null) { if (viewer != null) focusManager.clearFocus() }
     var privateOpen by remember { mutableStateOf(false) }
     var privateInstantClose by remember { mutableStateOf(false) }
     // Photos waiting to go into a private album. Private albums are listed only after unlock.
@@ -1670,7 +1673,9 @@ private fun Header(
     onAlbumActions: () -> Unit = {}
 ) {
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        if (searchOpen && canSearch) {
+            SearchTopBar(search, onSearchChange, "Search by file name", onClose = onSearchToggle)
+        } else Row(verticalAlignment = Alignment.CenterVertically) {
             if ((album != null && tab == Tab.Albums) || (tab == Tab.Photos && photoFilter != "Home") || (tab == Tab.Albums && photoFilter in listOf("Videos", "All", "Deleted"))) {
                 IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Back", tint = LumoraColors.TextPrimary) }
             } else Spacer(Modifier.width(10.dp))
@@ -1707,10 +1712,7 @@ private fun Header(
             }
             if (sort != null) GridSortButton(sort, onSortChange)
             if (canSearch) {
-                IconButton(onClick = onSearchToggle) {
-                    Icon(if (searchOpen) Icons.Rounded.SearchOff else Icons.Rounded.Search,
-                        if (searchOpen) "Close search" else "Search photos", tint = LumoraColors.TextPrimary)
-                }
+                IconButton(onClick = onSearchToggle) { Icon(Icons.Rounded.Search, "Search photos", tint = LumoraColors.TextPrimary) }
             }
             if (tab == Tab.Settings) {
                 IconButton(onClick = onCloseSettings) { Icon(Icons.Rounded.Close, "Close settings", tint = LumoraColors.TextPrimary) }
@@ -1719,19 +1721,6 @@ private fun Header(
             } else {
                 IconButton(onClick = onAlbumActions) { Icon(Icons.Rounded.MoreVert, "Options for ${album.name}", tint = LumoraColors.TextPrimary) }
             }
-        }
-        if (searchOpen && canSearch) {
-            OutlinedTextField(
-                value = search, onValueChange = onSearchChange,
-                modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 8.dp),
-                placeholder = { Text("Search by file name", color = LumoraColors.TextMuted) },
-                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = LumoraColors.TextSecondary) },
-                trailingIcon = { if (search.isNotEmpty()) IconButton(onClick = { onSearchChange("") }) { Icon(Icons.Rounded.Close, "Clear search") } },
-                singleLine = true, shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LumoraColors.Accent, unfocusedBorderColor = LumoraColors.Outline,
-                    focusedContainerColor = LumoraColors.Surface, unfocusedContainerColor = LumoraColors.Surface)
-            )
         }
     }
 }
@@ -1832,6 +1821,8 @@ private fun AddToAlbumScreen(
     BackHandler(onBack = onClose)
     var searchOpen by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
+    // Back leaves the search before it leaves the screen.
+    BackHandler(enabled = searchOpen) { searchOpen = false; search = "" }
     val shownPinned = pinnedAlbums.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
     val shownLumora = lumoraAlbums.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
     val shownPhone = phoneAlbums.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
@@ -1839,7 +1830,10 @@ private fun AddToAlbumScreen(
     Box(Modifier.fillMaxSize().background(LumoraColors.Background)
         .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+            if (searchOpen) {
+                SearchTopBar(search, { search = it }, "Search albums", onClose = { searchOpen = false; search = "" },
+                    modifier = Modifier.padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 4.dp))
+            } else Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.Rounded.ArrowBack, "Back", tint = LumoraColors.TextPrimary) }
                 Column(Modifier.weight(1f)) {
@@ -1847,23 +1841,7 @@ private fun AddToAlbumScreen(
                         fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("Pick a Lumora album or a phone album", color = LumoraColors.TextSecondary, fontSize = 13.sp)
                 }
-                IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) search = "" }) {
-                    Icon(if (searchOpen) Icons.Rounded.SearchOff else Icons.Rounded.Search,
-                        if (searchOpen) "Close search" else "Search albums", tint = LumoraColors.TextPrimary)
-                }
-            }
-            if (searchOpen) {
-                OutlinedTextField(
-                    value = search, onValueChange = { search = it },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                    placeholder = { Text("Search albums", color = LumoraColors.TextMuted) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = LumoraColors.TextSecondary) },
-                    trailingIcon = { if (search.isNotEmpty()) IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, "Clear search") } },
-                    singleLine = true, shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LumoraColors.Accent, unfocusedBorderColor = LumoraColors.Outline,
-                        focusedContainerColor = LumoraColors.Surface, unfocusedContainerColor = LumoraColors.Surface)
-                )
+                IconButton(onClick = { searchOpen = true }) { Icon(Icons.Rounded.Search, "Search albums", tint = LumoraColors.TextPrimary) }
             }
             if (canMove) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
@@ -2380,15 +2358,12 @@ private fun Modifier.secretPullGesture(listState: LazyGridState, onProgress: (Fl
 @Composable
 private fun SortButton(current: String, onSort: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    Box {
-        TextButton(onClick = { open = true }) {
-            Icon(Icons.Rounded.Sort, null, Modifier.size(17.dp)); Spacer(Modifier.width(5.dp)); Text(current, fontSize = 12.sp)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            listOf("Name A–Z", "Most photos", "Recently updated").forEach { option ->
-                DropdownMenuItem(text = { Text(option) }, onClick = { onSort(option); open = false },
-                    leadingIcon = { if (current == option) Icon(Icons.Rounded.Check, null) })
-            }
+    TextButton(onClick = { open = true }) {
+        Icon(Icons.Rounded.Sort, null, Modifier.size(17.dp)); Spacer(Modifier.width(5.dp)); Text(current, fontSize = 12.sp)
+    }
+    if (open) ActionSheet("Sort albums by", onDismiss = { open = false }, fullHeight = true) {
+        listOf("Name A–Z", "Most photos", "Recently updated").forEach { option ->
+            SheetChoice(option, current == option) { onSort(option); open = false }
         }
     }
 }

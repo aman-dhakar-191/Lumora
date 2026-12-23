@@ -24,14 +24,28 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -125,11 +139,59 @@ fun SkeletonGrid(modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Search in place of a title bar: back, the field and a clear button. It takes the keyboard when
+ * it opens empty; coming back to a search already typed leaves the results in view.
+ */
+@Composable
+fun SearchTopBar(value: String, onValueChange: (String) -> Unit, placeholder: String, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(Unit) { if (value.isEmpty()) focus.requestFocus() }
+    Row(modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onClose) { Icon(Icons.Rounded.ArrowBack, "Close search", tint = LumoraColors.TextPrimary) }
+        BasicTextField(
+            value = value, onValueChange = onValueChange,
+            modifier = Modifier.weight(1f).focusRequester(focus),
+            textStyle = TextStyle(color = LumoraColors.TextPrimary, fontSize = 16.sp, fontFamily = BodyFont),
+            cursorBrush = SolidColor(LumoraColors.Accent),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+            decorationBox = { field ->
+                Row(Modifier.heightIn(min = 48.dp).clip(CircleShape).background(LumoraColors.SurfaceHigh).padding(start = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        if (value.isEmpty()) Text(placeholder, color = LumoraColors.TextMuted, fontSize = 16.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                        field()
+                    }
+                    if (value.isNotEmpty()) IconButton(onClick = { onValueChange("") }) {
+                        Icon(Icons.Rounded.Close, "Clear search", tint = LumoraColors.TextSecondary)
+                    } else Spacer(Modifier.width(18.dp))
+                }
+            }
+        )
+    }
+}
+
+/** One choice of several in a bottom sheet, ticked when it is the current one. */
+@Composable
+fun SheetChoice(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+        .padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = if (selected) LumoraColors.Accent else LumoraColors.TextPrimary, fontSize = 16.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.weight(1f))
+        if (selected) Icon(Icons.Rounded.Check, null, tint = LumoraColors.Accent)
+    }
+}
+
 /** An album's actions in a bottom sheet: the same list wherever the album is. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ActionSheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = LumoraColors.SurfaceHigh) {
+fun ActionSheet(title: String, onDismiss: () -> Unit, fullHeight: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = LumoraColors.SurfaceHigh,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = fullHeight)) {
         Text(title, color = LumoraColors.TextPrimary, fontSize = 18.sp, fontFamily = TitleFont, maxLines = 1,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
         content()
