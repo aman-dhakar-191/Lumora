@@ -17,11 +17,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,14 +66,12 @@ object LumoraColors {
     val Scrim = Color(0xCC0F1118)
 }
 
-// Outfit for titles, Manrope for everything else: variable fonts (OFL, see licenses/fonts).
-@OptIn(ExperimentalTextApi::class)
-private fun variable(res: Int, weight: Int) =
-    Font(res, FontWeight(weight), variationSettings = FontVariation.Settings(FontVariation.weight(weight)))
-
-val TitleFont = FontFamily(variable(R.font.outfit, 500), variable(R.font.outfit, 600), variable(R.font.outfit, 700))
-val BodyFont = FontFamily(variable(R.font.manrope, 400), variable(R.font.manrope, 500),
-    variable(R.font.manrope, 600), variable(R.font.manrope, 700))
+// Outfit for titles, Manrope for everything else (OFL, see licenses/fonts). One file per weight:
+// the variable files' weight setting was ignored on a real phone, which drew their thinnest cut.
+val TitleFont = FontFamily(Font(R.font.outfit_medium, FontWeight.Medium), Font(R.font.outfit_semibold, FontWeight.SemiBold),
+    Font(R.font.outfit_bold, FontWeight.Bold))
+val BodyFont = FontFamily(Font(R.font.manrope_regular, FontWeight.Normal), Font(R.font.manrope_medium, FontWeight.Medium),
+    Font(R.font.manrope_semibold, FontWeight.SemiBold), Font(R.font.manrope_bold, FontWeight.Bold))
 
 private fun lumoraTypography(): Typography {
     val base = Typography()
