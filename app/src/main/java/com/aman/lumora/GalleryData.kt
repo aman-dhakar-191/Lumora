@@ -306,13 +306,19 @@ fun loadPhotos(
     lumoraOnly.forEach { folder -> result += LumoraOnlyFolders.list(context, folder) }
     pickedMedia.forEach { picked ->
         val uri = Uri.parse(picked.uri)
-        if (result.none { it.uri == uri }) {
+        // A photo picked in an older version can stop opening (Android ends the access, or the
+        // original is gone). Listing it would only leave a blank album, so it is left out. The
+        // entry is kept, so it comes back if the file can be opened again.
+        if (result.none { it.uri == uri } && canRead(context, uri)) {
             result += GalleryPhoto(picked.key, uri, picked.name, picked.dateSeconds,
                 "picked", "Picked", "Picked", picked.mimeType.startsWith("video/"), picked.mimeType)
         }
     }
     return result.distinctBy { it.key }.sortedByDescending { it.dateSeconds }
 }
+
+private fun canRead(context: Context, uri: Uri): Boolean =
+    runCatching { context.contentResolver.openInputStream(uri)?.use { it.read() >= 0 } == true }.getOrDefault(false)
 
 private fun normalizeFolder(path: String) = path.trim('/').lowercase()
 

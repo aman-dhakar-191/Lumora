@@ -268,6 +268,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     var createAlbum by remember { mutableStateOf(false) }
     var renameAlbum by remember { mutableStateOf<Library.LumoraAlbum?>(null) }
     var deleteAlbum by remember { mutableStateOf<Library.LumoraAlbum?>(null) }
+    var removePickedAlbum by remember { mutableStateOf(false) }
     var lumoraOnlyCandidate by remember { mutableStateOf<AlbumSummary?>(null) }
     var encryptAlbumCandidate by remember { mutableStateOf<AlbumSummary?>(null) }
     var pendingEncryptedMove by remember { mutableStateOf<PendingEncryptedMove?>(null) }
@@ -1374,7 +1375,10 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             SheetRow(Icons.Rounded.PushPin, if (isPinned) "Unpin album" else "Pin album", onClick = row { togglePin(album) })
             if (album.photos.isNotEmpty()) SheetRow(Icons.Rounded.Wallpaper, "Change cover", onClick = row { coverPickerKey = album.key })
             when (album.kind) {
-                AlbumSummary.Kind.Device -> SheetRow(Icons.Rounded.VisibilityOff, "Hide album", onClick = row {
+                // "Picked" is only Lumora's list of photos picked in an older version, not a folder.
+                AlbumSummary.Kind.Device -> if (album.key == "picked")
+                    SheetRow(Icons.Rounded.DeleteOutline, "Remove album", LumoraColors.Danger, row { removePickedAlbum = true })
+                else SheetRow(Icons.Rounded.VisibilityOff, "Hide album", onClick = row {
                     if (Build.VERSION.SDK_INT < 29 || album.folderPath.isBlank()) toast("This album's folder can't be hidden on this phone.")
                     else if (LumoraOnlyFolders.hasAllFilesAccess()) hideAlbum(album) { LumoraOnlyFolders.enableDirect(context, album) }
                     else lumoraOnlyCandidate = album
@@ -1746,6 +1750,24 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 }) { Text("Delete album", color = LumoraColors.Danger) }
             },
             dismissButton = { TextButton(onClick = { deleteAlbum = null }) { Text("Cancel") } }
+        )
+    }
+    if (removePickedAlbum) {
+        AlertDialog(
+            onDismissRequest = { removePickedAlbum = false },
+            title = { Text("Remove \"Picked\"?") },
+            text = { Text("Only the album is removed from Lumora. No photo or video is deleted from your phone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    removePickedAlbum = false
+                    updateLibrary { it.copy(pickedMedia = emptyList()) }
+                    pinned.remove("picked"); preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
+                    setAlbumCover("picked", null)
+                    if (openAlbumKey == "picked") openAlbumKey = null
+                    scope.launch { refresh() }
+                }) { Text("Remove album", color = LumoraColors.Danger) }
+            },
+            dismissButton = { TextButton(onClick = { removePickedAlbum = false }) { Text("Cancel") } }
         )
     }
 }
