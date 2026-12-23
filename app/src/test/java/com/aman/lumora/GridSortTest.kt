@@ -45,6 +45,13 @@ class GridSortTest {
         assertEquals(listOf(2, 1, 1, 1, 1), days.map { it.items.size })
     }
 
+    @Test fun orderLabelsNameTheDirection() {
+        assertEquals("Newest first", SortField.Captured.orderLabel(true))
+        assertEquals("Oldest first", SortField.Added.orderLabel(false))
+        assertEquals("A to Z", SortField.Name.orderLabel(false))
+        assertEquals("Largest first", SortField.Size.orderLabel(true))
+    }
+
     @Test fun placeLabels() {
         val hyd = PlaceNames.Parts("Hyderabad", "Telangana", "India")
         assertEquals("Hyderabad, Telangana", PlaceNames.label(listOf(hyd, hyd)))
