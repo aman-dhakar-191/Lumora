@@ -75,6 +75,8 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import androidx.compose.ui.graphics.asAndroidBitmap
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -97,14 +99,37 @@ object PrivateSpaceGuard {
     @Volatile var busy = false
 }
 
-/** Decrypted thumbnails live in memory only and are dropped whenever Private Space closes. */
+/**
+ * Decrypted thumbnails live in memory only and are dropped whenever Private Space closes. What is
+ * saved for next time is encrypted ([PrivateSpaceStore.thumbnails]).
+ */
 private object PrivateThumbnails {
-    val cache = object : LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
+    val cache = object : LruCache<String, ImageBitmap>((Runtime.getRuntime().maxMemory() / 6).coerceAtMost(96L * 1024 * 1024).toInt()) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
     val gate = Semaphore(3)
     /** Video lengths, read while making the thumbnail. In memory only, like the thumbnails. */
     val durations = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** The saved tile, which opens without touching the whole file. Saved as the video length, then the picture. */
+    fun saved(store: PrivateSpaceStore, item: PrivateSpaceStore.Item): ImageBitmap? {
+        val bytes = store.thumbnails.get(item.id) ?: return null
+        val length = java.nio.ByteBuffer.wrap(bytes).long
+        if (length > 0) durations[item.id] = length
+        return android.graphics.BitmapFactory.decodeByteArray(bytes, 8, bytes.size - 8)?.asImageBitmap()
+    }
+
+    /** Makes the tile from the whole file and saves it, encrypted. */
+    suspend fun make(context: android.content.Context, store: PrivateSpaceStore, item: PrivateSpaceStore.Item): ImageBitmap? {
+        val image = decodePrivate(context, store, item, 480) ?: return null
+        val out = java.io.ByteArrayOutputStream()
+        java.io.DataOutputStream(out).writeLong(durations[item.id] ?: 0L)
+        val bitmap = image.asAndroidBitmap()
+        bitmap.compress(if (bitmap.hasAlpha()) android.graphics.Bitmap.CompressFormat.PNG
+            else android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+        store.thumbnails.put(item.id, out.toByteArray())
+        return image
+    }
 }
 
 @Composable
@@ -139,6 +164,7 @@ fun PrivateSpaceScreen(
                 activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
             PrivateThumbnails.cache.evictAll()
+            store.thumbnails.forgetKey()
             PrivateSpaceGuard.systemScreenOpen = false
             PrivateSpaceGuard.busy = false
         }
@@ -174,7 +200,7 @@ fun PrivateSpaceScreen(
             })
             AlbumZoomHost(albumZoom, Modifier.fillMaxSize()) {
                 UnlockedPrivateSpace(store, onRestoreToLumora,
-                    onLock = { unlocked = false; PrivateThumbnails.cache.evictAll() }, onClose = onClose,
+                    onLock = { unlocked = false; PrivateThumbnails.cache.evictAll(); store.thumbnails.forgetKey() }, onClose = onClose,
                     galleryPhotos = galleryPhotos, incoming = incoming, incomingFromShare = incomingFromShare,
                     onIncomingHandled = onIncomingHandled, onOriginalsChanged = onOriginalsChanged)
             }
@@ -414,6 +440,20 @@ private fun UnlockedPrivateSpace(
             progress = null
             if (count > 0) notice = "Upgraded $count items to the new encryption."
             reload()
+        }
+    }
+
+    // Saves any missing tiles ahead of time, so scrolling finds them ready. Stops when Private Space locks.
+    LaunchedEffect(albums, progress == null) {
+        if (progress != null || albums.isEmpty()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            val all = runCatching { albums.flatMap { store.items(it.id) } }.getOrNull() ?: return@withContext
+            store.thumbnails.keepOnly(all.mapTo(HashSet()) { it.id })
+            all.forEach { item ->
+                ensureActive()
+                if (!store.thumbnails.has(item.id))
+                    PrivateThumbnails.gate.withPermit { runCatching { PrivateThumbnails.make(context, store, item) } }
+            }
         }
     }
 
@@ -1157,10 +1197,15 @@ private fun EncryptedThumbnail(store: PrivateSpaceStore, item: PrivateSpaceStore
     var failed by remember(item.id) { mutableStateOf(false) }
     LaunchedEffect(item.id) {
         if (bitmap != null) return@LaunchedEffect
-        // A tile that only flashes by shouldn't start decrypting a whole file.
-        delay(120)
-        val loaded = PrivateThumbnails.gate.withPermit {
-            withContext(Dispatchers.IO) { runCatching { decodePrivate(context, store, item, 360) }.getOrNull() }
+        var loaded = withContext(Dispatchers.IO) { runCatching { PrivateThumbnails.saved(store, item) }.getOrNull() }
+        if (loaded == null) {
+            // Not saved yet. A tile that only flashes by shouldn't start decrypting a whole file.
+            delay(120)
+            loaded = PrivateThumbnails.gate.withPermit {
+                withContext(Dispatchers.IO) {
+                    runCatching { PrivateThumbnails.saved(store, item) ?: PrivateThumbnails.make(context, store, item) }.getOrNull()
+                }
+            }
         }
         if (loaded != null) { PrivateThumbnails.cache.put(item.id, loaded); bitmap = loaded } else failed = true
     }

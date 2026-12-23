@@ -2504,6 +2504,7 @@ private fun SettingsScreen(
         Triple("camera", "Camera only", "Photos from the Camera album"),
         Triple("album", "One album", "Pick the album"))
     val settingsList = rememberLazyListState()
+    val settingsContext = LocalContext.current
     Box(Modifier.fillMaxSize()) {
     LazyColumn(Modifier.fillMaxSize(), state = settingsList, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2512,6 +2513,8 @@ private fun SettingsScreen(
         if (homeAlbumMode == "album") item { SettingsValue("Album", selectedAlbum?.name ?: "None chosen") { sheet = "album" } }
         item { SectionLabel("Photo viewer", Modifier.padding(top = 8.dp)) }
         item { SettingsValue("Swipe to close", swipeChoices.firstOrNull { it.first == photoDismissDirection }?.second ?: "Swipe down") { sheet = "swipe" } }
+        item { SectionLabel("Scrolling", Modifier.padding(top = 12.dp)) }
+        item { SettingsValue("Scroll dot moves by", ScrollStepSetting.current(settingsContext).label) { sheet = "step" } }
         item { SectionLabel("Motion", Modifier.padding(top = 12.dp)) }
         item {
             SettingsSwitch("Photo open and close animation", "Photos grow out of their thumbnail and shrink back into it.",
@@ -2600,7 +2603,7 @@ private fun SettingsScreen(
     }
     sheet?.let { open ->
         fun done() { sheet = null }
-        ActionSheet(when (open) { "home" -> "Photos tab shows"; "album" -> "Album"; "swipe" -> "Swipe to close"; else -> "Keep deleted items for" }, ::done) {
+        ActionSheet(when (open) { "home" -> "Photos tab shows"; "album" -> "Album"; "swipe" -> "Swipe to close"; "step" -> "Scroll dot moves by"; else -> "Keep deleted items for" }, ::done) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 when (open) {
                     "home" -> homeChoices.forEach { (value, title, detail) ->
@@ -2612,6 +2615,11 @@ private fun SettingsScreen(
                     }
                     "swipe" -> swipeChoices.forEach { (value, title, detail) ->
                         SettingsChoice(title, detail, photoDismissDirection == value) { onPhotoDismissDirectionChange(value); done() }
+                    }
+                    "step" -> ScrollStep.entries.forEach { step ->
+                        SettingsChoice(step.label, step.detail, ScrollStepSetting.current(settingsContext) == step) {
+                            ScrollStepSetting.set(settingsContext, step); done()
+                        }
                     }
                     else -> BinRules.KEEP_CHOICES.forEach { days ->
                         SettingsChoice(dayText(days), when (days) {

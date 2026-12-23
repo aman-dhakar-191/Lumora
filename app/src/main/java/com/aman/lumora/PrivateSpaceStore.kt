@@ -75,6 +75,8 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
 
     private val root = File(context.filesDir, "private_space").apply { mkdirs() }
     private val indexFile = File(root, "index.lmr")
+    /** Each item's tile, encrypted like everything else here and named by the item's random id. */
+    val thumbnails = SealedThumbnails(File(root, "thumbs"), File(root, "thumbs.key"), wrapper)
     private val legacyIndexFile = File(root, "index.json")
     private val legacyKeyAlias = "com.aman.lumora.private-space.aes"
 
@@ -193,6 +195,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
     /** Removes a private album and its encrypted files. Originals were handled at import time. */
     @Synchronized
     fun deleteAlbum(albumId: String) {
+        items(albumId).forEach { thumbnails.remove(it.id) }
         val index = readIndex()
         val kept = JSONArray()
         index.optJSONArray("albums").objects().forEach { item ->
@@ -263,6 +266,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
             val saved = items(albumId)
             check(saved.size == verified.size) { "The encrypted album didn't save correctly" }
             val album = Album(albumId, albumName, saved.size, saved.count { it.isVideo }, importedAt, sourceLumoraAlbumId)
+            HiddenTiles.wipe(context)
             return ImportResult(album, verified, albumName, Uri.EMPTY)
         } catch (error: Throwable) {
             albumDir.deleteRecursively()
@@ -334,6 +338,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
             val saved = items(albumId).map { it.id }.toSet()
             check(saved.containsAll(newIds)) { "The private album didn't save correctly, so nothing was added" }
             val updated = albums().first { it.id == albumId }
+            HiddenTiles.wipe(context)
             return ImportResult(updated, verified, updated.name, Uri.EMPTY)
         } catch (error: Throwable) {
             if (indexed) runCatching { removeItems(albumId, newIds) }
@@ -349,6 +354,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
         album.optJSONArray("photos").objects().forEach { if (it.optString("id") !in ids) kept.put(it) }
         album.put("photos", kept)
         writeIndex(index)
+        ids.forEach(thumbnails::remove)
     }
 
     /**
@@ -415,6 +421,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
             }
             if (removed) deleted++ else { kept++; keptNames += source.name }
         }
+        HiddenTiles.wipe(context)
         return DeleteResult(deleted, kept, false, keptNames)
     }
 
@@ -512,6 +519,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
             val saved = items(albumId)
             check(saved.size == verified.size) { "The private album didn't save correctly, so nothing was imported" }
             val album = Album(albumId, albumName, saved.size, saved.count { it.isVideo }, importedAt)
+            HiddenTiles.wipe(context)
             return ImportResult(album, verified, albumName, treeUri)
         } catch (error: Throwable) {
             albumDir.deleteRecursively()
@@ -549,6 +557,7 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
             val folder = DocumentFile.fromTreeUri(context, result.sourceTreeUri)
             folder != null && folder.isDirectory && !folder.hasAnyFile() && folder.delete()
         }.getOrDefault(false)
+        HiddenTiles.wipe(context)
         return DeleteResult(deleted, kept, folderRemoved)
     }
 
