@@ -176,15 +176,18 @@ private enum class Tab { Photos, Albums, Settings }
 private data class SelectionScope(val lumoraAlbumId: String? = null)
 
 /**
- * A Recently deleted step. Phone items ([media]) go through Android's own prompt first; hidden
- * albums' files and picked items are handled by Lumora once that is approved (or straight away).
+ * A Recently deleted step. Lumora asks first and changes phone items ([media]) itself where it has
+ * All files access; otherwise Android's own prompt is the question. Hidden albums' files and picked
+ * items are handled by Lumora once that is answered.
  */
 private data class BinAction(
     val kind: Kind,
     val media: List<Uri> = emptyList(),
     val hiddenPhotos: List<GalleryPhoto> = emptyList(),
     val picked: List<GalleryPhoto> = emptyList(),
-    val hiddenBin: List<RecentlyDeleted.Item> = emptyList()
+    val hiddenBin: List<RecentlyDeleted.Item> = emptyList(),
+    /** Phone items Lumora already changed itself, while the rest wait on Android's prompt. */
+    val changed: List<Uri> = emptyList()
 ) {
     enum class Kind { Trash, Restore, DeleteForever, Purge }
     val total: Int get() = media.size + hiddenPhotos.size + picked.size + hiddenBin.size
@@ -650,31 +653,53 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         val action = pendingBin ?: return@rememberLauncherForActivityResult
         pendingBin = null
         if (result.resultCode == Activity.RESULT_OK) finishBin(action)
+        else if (action.changed.isNotEmpty()) finishBin(action.copy(media = action.changed))
         else toast(when (action.kind) {
             BinAction.Kind.Restore -> "Android didn't allow the restore, so nothing changed."
             BinAction.Kind.Purge -> "Android kept the older items. You can delete them from Recently deleted."
             else -> "Android didn't allow it, so nothing was deleted."
         })
     }
-    fun runBin(action: BinAction, confirmed: Boolean = false) {
-        if (action.total == 0) return
-        if (action.media.isNotEmpty() && RecentlyDeleted.androidBin) {
-            val request = runCatching {
-                when (action.kind) {
-                    BinAction.Kind.Trash -> RecentlyDeleted.trashRequest(context, action.media)
-                    BinAction.Kind.Restore -> RecentlyDeleted.restoreRequest(context, action.media)
-                    BinAction.Kind.DeleteForever, BinAction.Kind.Purge -> RecentlyDeleted.deleteRequest(context, action.media)
-                }
-            }.getOrNull()
-            if (request == null) { toast("Android didn't open its prompt, so nothing changed."); return }
-            // Android's own prompt is the confirmation.
-            pendingBin = action
-            binLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+    /** Android's prompt for [left]; [action] is finished as a whole once it is approved. */
+    fun askAndroid(action: BinAction, left: List<Uri>) {
+        val request = runCatching {
+            when (action.kind) {
+                BinAction.Kind.Trash -> RecentlyDeleted.trashRequest(context, left)
+                BinAction.Kind.Restore -> RecentlyDeleted.restoreRequest(context, left)
+                BinAction.Kind.DeleteForever, BinAction.Kind.Purge -> RecentlyDeleted.deleteRequest(context, left)
+            }
+        }.getOrNull()
+        if (request == null) {
+            if (action.changed.isNotEmpty()) finishBin(action.copy(media = action.changed))
+            else toast("Android didn't open its prompt, so nothing changed.")
             return
         }
-        // No Android prompt for these, so Lumora asks before anything is deleted. A restore needs no question.
+        pendingBin = action
+        binLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+    }
+    fun runBin(action: BinAction, confirmed: Boolean = false) {
+        if (action.total == 0) return
+        // One question per delete: Android's prompt where only Android can make the change, else Lumora's.
+        if (BinRules.androidAsks(action.media.isNotEmpty(), RecentlyDeleted.androidBin,
+                LumoraOnlyFolders.hasAllFilesAccess(), purge = action.kind == BinAction.Kind.Purge)) {
+            askAndroid(action, action.media)
+            return
+        }
+        // A restore needs no question.
         if (!confirmed && action.kind != BinAction.Kind.Restore) { confirmBin = action; return }
-        finishBin(action)
+        if (action.media.isEmpty() || !RecentlyDeleted.androidBin) { finishBin(action); return }
+        scope.launch {
+            val left = withContext(Dispatchers.IO) {
+                when (action.kind) {
+                    BinAction.Kind.Trash -> RecentlyDeleted.setTrashedDirect(context, action.media, trashed = true)
+                    BinAction.Kind.Restore -> RecentlyDeleted.setTrashedDirect(context, action.media, trashed = false)
+                    BinAction.Kind.DeleteForever, BinAction.Kind.Purge -> RecentlyDeleted.deleteDirect(context, action.media)
+                }
+            }
+            // Anything Android wouldn't let Lumora change still goes through its prompt.
+            if (left.isEmpty()) finishBin(action)
+            else askAndroid(action.copy(changed = action.media - left.toSet()), left)
+        }
     }
     LaunchedEffect(undoDelete) { undoDelete?.let { undoDelete = null; runBin(it) } }
     var actionsFor by remember { mutableStateOf<String?>(null) }
@@ -1339,7 +1364,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                                         resultNotice = ResultNotice("Nothing moved", "None of the files in ${match.extra.name} matched ${match.kept.name} byte for byte, so Lumora left both albums alone.")
                                     } else {
                                         if (differ > 0) toast("${itemsText(differ)} in ${match.extra.name} weren't exact copies and stay where they are.")
-                                        // Android (or Lumora, for a hidden album) asks before anything goes to Recently deleted.
+                                        // Lumora or Android asks before anything goes to Recently deleted.
                                         deleteFromGallery(same)
                                     }
                                 }
@@ -1378,7 +1403,9 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 onlyPicked -> "You picked these with Android's photo picker, so Lumora only shows them. The originals stay where they are."
                 action.kind == BinAction.Kind.Trash && permanent -> "Android 10 and older has no Recently deleted, so phone photos and videos can't be restored. Hidden albums' items still go to Recently deleted."
                 permanent -> "They can't be restored."
-                else -> "You can restore them from Albums > Recently deleted for ${dayText(binKeepDays)}."
+                else -> "You can restore them from Albums > Recently deleted for ${dayText(binKeepDays)}." +
+                    if (action.picked.isEmpty()) "" else
+                        " The ${itemsText(action.picked.size)} you picked with Android's photo picker only leave Lumora."
             }) },
             confirmButton = {
                 TextButton(onClick = { confirmBin = null; runBin(action, confirmed = true) }) {
