@@ -31,9 +31,9 @@ class AlbumZoomTest {
     }
 
     @Test fun aWideRowKeepsItsShapeAcrossTheTop() {
-        val row = Rect(10f, 100f, 210f, 200f)
+        val row = Rect(10f, 100f, 170f, 204f)
         val (source, target) = cardCrop(row, screen)
         assertEquals(row, source)
-        assertEquals(Rect(0f, 0f, 400f, 200f), target)
+        assertEquals(Rect(0f, 0f, 400f, 260f), target)
     }
 }

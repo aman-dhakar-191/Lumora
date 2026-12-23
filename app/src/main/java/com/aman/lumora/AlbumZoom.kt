@@ -263,7 +263,7 @@ internal fun coverAlpha(progress: Float) = (1f - progress / 0.45f).coerceIn(0f, 
  * middle; a wide row card keeps its shape across the top, so its picture and name aren't cut off.
  */
 internal fun cardCrop(card: Rect, frame: Rect): Pair<Rect, Rect> {
-    if (card.width > card.height * 1.6f) {
+    if (card.width > card.height * 1.3f) {
         return card to Rect(frame.left, frame.top, frame.right, frame.top + frame.width * card.height / card.width)
     }
     val shape = frame.width / frame.height.coerceAtLeast(1f)
