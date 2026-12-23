@@ -5,6 +5,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowCompat
 import androidx.activity.compose.BackHandler
 import android.content.Intent
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowManager
 import androidx.compose.animation.core.Animatable
@@ -45,6 +46,8 @@ import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -225,9 +228,17 @@ fun <T> MediaViewer(
     onRestore: ((T) -> Unit)? = null,
     onDelete: ((T) -> Unit)? = null,
     deleteForever: Boolean = false,
+    /** The title over an item (its date in the gallery); its name when null. */
+    titleOf: ((T) -> String)? = null,
+    /** A second line under the title, such as the place. */
+    detailOf: (@Composable (T) -> String?)? = null,
+    /** Messages show here too: the viewer covers the screen that would otherwise show them. */
+    messages: SnackbarHostState? = null,
     onClose: () -> Unit
 ) {
     if (items.isEmpty()) return
+    // A tap on a photo hides the bars, and another brings them back.
+    var barsHidden by remember { mutableStateOf(false) }
     val initialPage = remember(items, initialKey) {
         items.indexOfFirst { keyOf(it) == initialKey }.coerceAtLeast(0)
     }
@@ -317,9 +328,10 @@ fun <T> MediaViewer(
         }
         // Full screen video hides the phone's status and navigation bars and the viewer's own bar.
         val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
-        DisposableEffect(fullscreen.value, dialogWindow) {
+        val immersive = fullscreen.value || (barsHidden && !isVideo(items[pagerState.currentPage.coerceAtMost(items.lastIndex)]))
+        DisposableEffect(immersive, dialogWindow) {
             val controller = dialogWindow?.let { WindowCompat.getInsetsController(it, it.decorView) }
-            if (fullscreen.value) {
+            if (immersive) {
                 controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller?.hide(WindowInsetsCompat.Type.systemBars())
             } else controller?.show(WindowInsetsCompat.Type.systemBars())
@@ -384,6 +396,48 @@ fun <T> MediaViewer(
                 fun frame(w: Float, h: Float, corner: Float) =
                     pageFrame(w, h, aspect(), heroTile, isHero, reveal.value, dragY.value, corner)
 
+                val swipeToClose = Modifier.pointerInput(photoKey, scale <= 1.001f, dragToCloseDirection, closing) {
+                                if (scale > 1.001f || dragToCloseDirection == "off" || closing) return@pointerInput
+                                var total = 0f
+                                var pastPoint = false
+                                val tracker = VelocityTracker()
+                                val threshold = 110.dp.toPx()
+                                val flingSpeed = 900.dp.toPx()
+                                detectVerticalDragGestures(
+                                    onDragStart = { total = 0f; pastPoint = false; tracker.resetTracking() },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        total += dragAmount
+                                        tracker.addPosition(change.uptimeMillis, Offset(0f, total))
+                                        val allowed = when (dragToCloseDirection) {
+                                            "up" -> total <= 0f
+                                            "both" -> true
+                                            else -> total >= 0f
+                                        }
+                                        scope.launch { dragY.snapTo(if (allowed) total else 0f) }
+                                        // A tick at the point where letting go will close.
+                                        val past = allowed && abs(total) >= threshold
+                                        if (past != pastPoint) {
+                                            pastPoint = past
+                                            if (past) dialogView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        }
+                                        if (allowed) change.consume()
+                                    },
+                                    onDragEnd = {
+                                        val v = tracker.calculateVelocity().y
+                                        val shouldClose = when (dragToCloseDirection) {
+                                            "up" -> total < 0f && (total <= -threshold || v < -flingSpeed)
+                                            "both" -> abs(total) >= threshold || abs(v) > flingSpeed
+                                            else -> total > 0f && (total >= threshold || v > flingSpeed)
+                                        }
+                                        if (shouldClose) close()
+                                        else scope.launch { dragY.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 500f)) }
+                                    },
+                                    onDragCancel = {
+                                        scope.launch { dragY.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 500f)) }
+                                    }
+                                )
+                            }
+
                 Box(
                     Modifier.fillMaxSize()
                         .onSizeChanged { pageSize = it }
@@ -405,43 +459,10 @@ fun <T> MediaViewer(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(photoKey, scale <= 1.001f, dragToCloseDirection, closing) {
-                                if (scale > 1.001f || dragToCloseDirection == "off" || closing || photoIsVideo) return@pointerInput
-                                var total = 0f
-                                val tracker = VelocityTracker()
-                                val threshold = 110.dp.toPx()
-                                val flingSpeed = 900.dp.toPx()
-                                detectVerticalDragGestures(
-                                    onDragStart = { total = 0f; tracker.resetTracking() },
-                                    onVerticalDrag = { change, dragAmount ->
-                                        total += dragAmount
-                                        tracker.addPosition(change.uptimeMillis, Offset(0f, total))
-                                        val allowed = when (dragToCloseDirection) {
-                                            "up" -> total <= 0f
-                                            "both" -> true
-                                            else -> total >= 0f
-                                        }
-                                        scope.launch { dragY.snapTo(if (allowed) total else 0f) }
-                                        if (allowed) change.consume()
-                                    },
-                                    onDragEnd = {
-                                        val v = tracker.calculateVelocity().y
-                                        val shouldClose = when (dragToCloseDirection) {
-                                            "up" -> total < 0f && (total <= -threshold || v < -flingSpeed)
-                                            "both" -> abs(total) >= threshold || abs(v) > flingSpeed
-                                            else -> total > 0f && (total >= threshold || v > flingSpeed)
-                                        }
-                                        if (shouldClose) close()
-                                        else scope.launch { dragY.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 500f)) }
-                                    },
-                                    onDragCancel = {
-                                        scope.launch { dragY.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 500f)) }
-                                    }
-                                )
-                            }
+                            .then(if (photoIsVideo) Modifier else swipeToClose)
                             .pointerInput(photoKey) {
                                 if (photoIsVideo) return@pointerInput
-                                detectTapGestures(onDoubleTap = { tap ->
+                                detectTapGestures(onTap = { barsHidden = !barsHidden }, onDoubleTap = { tap ->
                                     // Zoom in on the spot that was tapped, or ease back to fit.
                                     val from = scale; val to = if (scale > 1.01f) 1f else 2.5f
                                     val startX = offsetX; val startY = offsetY
@@ -493,7 +514,11 @@ fun <T> MediaViewer(
                     )
                     // A video plays only once it is fully open, so the still frame can do the motion.
                     if (photoIsVideo && !(isHero && (closing || !heroSettled))) {
-                        video(photo, page == pagerState.currentPage)
+                        // With video gestures off, a vertical swipe closes a video like a photo.
+                        val context = LocalContext.current
+                        Box(if (videoGesturesEnabled(context)) Modifier.fillMaxSize() else Modifier.fillMaxSize().then(swipeToClose)) {
+                            video(photo, page == pagerState.currentPage)
+                        }
                     }
                     if (shown.error != null) Text(shown.error, color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp,
                         modifier = Modifier.align(Alignment.Center).padding(24.dp))
@@ -502,7 +527,7 @@ fun <T> MediaViewer(
                 }
             }
 
-            if (!fullscreen.value) Box(Modifier.fillMaxSize().graphicsLayer {
+            if (!immersive) Box(Modifier.fillMaxSize().graphicsLayer {
                 val dragFraction = (abs(dragY.value) / (size.height * 0.25f).coerceAtLeast(1f)).coerceIn(0f, 1f)
                 alpha = (reveal.value * (1f - dragFraction)).coerceIn(0f, 1f)
             }) {
@@ -518,10 +543,13 @@ fun <T> MediaViewer(
                     Icon(Icons.Rounded.ArrowBack, contentDescription = "Close viewer", tint = Color.White)
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(nameOf(current), color = Color.White,
+                    Text(titleOf?.invoke(current) ?: nameOf(current), color = Color.White,
                         fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (items.size > 1) Text("${pagerState.currentPage.coerceAtMost(items.lastIndex) + 1} of ${items.size}",
-                        color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp)
+                    val place = detailOf?.invoke(current)?.takeIf { it.isNotBlank() }
+                    val count = if (items.size > 1) "${pagerState.currentPage.coerceAtMost(items.lastIndex) + 1} of ${items.size}" else null
+                    val detail = listOfNotNull(place, count).joinToString("  ·  ")
+                    if (detail.isNotEmpty()) Text(detail, color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
@@ -563,6 +591,9 @@ fun <T> MediaViewer(
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 18.dp)
             )
             }
+            // Messages sit above the action bar (or the navigation bar when the bars are hidden).
+            if (messages != null) SnackbarHost(messages, Modifier.align(Alignment.BottomCenter)
+                .then(if (immersive || actionBarPx == 0) Modifier.navigationBarsPadding() else Modifier.padding(bottom = barInset)))
         }
         }
     }
@@ -596,6 +627,9 @@ fun PhotoViewer(
     deleteForever: Boolean = false,
     onSetCover: ((GalleryPhoto) -> Unit)? = null,
     canSetCover: (GalleryPhoto) -> Boolean = { true },
+    /** Title each photo with its date and place instead of its file name. */
+    dated: Boolean = false,
+    messages: SnackbarHostState? = null,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -616,7 +650,16 @@ fun PhotoViewer(
         },
         dragToCloseDirection = dragToCloseDirection, locator = locator, animate = animate,
         onRestore = onRestore, onDelete = onDelete, deleteForever = deleteForever,
-        onSetCover = onSetCover, canSetCover = canSetCover,
+        onSetCover = onSetCover, canSetCover = canSetCover, messages = messages,
+        titleOf = if (!dated) null else ({ photo -> viewerDate(context, photo) }),
+        detailOf = if (!dated) null else ({ photo ->
+            var place by remember(photo.key) { mutableStateOf<String?>(null) }
+            LaunchedEffect(photo.key) {
+                val one = listOf(photo)
+                place = DayLabels.label(context, DayLabels.key(one, false), one, false)
+            }
+            place
+        }),
         onMemoryBook = if (!canShare || onRestore != null) null else ({ photo ->
             context.startActivity(Intent(Intent.ACTION_SEND).setClassName(context,
                 "com.aman.lumora.memorybook.MemoryBookShareActivity")
@@ -644,4 +687,11 @@ fun PhotoViewer(
         }),
         onClose = onClose
     )
+}
+
+/** "Today, 4:15 PM"; the file name when the photo has no date. */
+private fun viewerDate(context: android.content.Context, photo: GalleryPhoto): String {
+    if (photo.dateSeconds <= 0L) return photo.name
+    val day = DayGroups.group(listOf(photo), { it.dateSeconds }).first().title
+    return day + ", " + android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(photo.dateSeconds * 1000))
 }

@@ -239,6 +239,7 @@ private fun UnlockedPrivateSpace(
     // Each album's cover item, shown (decrypted in memory) only here inside unlocked Private Space.
     var covers by remember { mutableStateOf<Map<String, PrivateSpaceStore.Item>>(emptyMap()) }
     var view by remember { mutableStateOf<PrivateView>(PrivateView.Home) }
+    val hapticView = androidx.compose.ui.platform.LocalView.current
     var progress by remember { mutableStateOf<String?>(null) }
     var progressFraction by remember { mutableFloatStateOf(0f) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -479,6 +480,7 @@ private fun UnlockedPrivateSpace(
                     }, skipUris = safeMediaUris.toSet())
                 }
                 val added = result.verifiedSources.size
+                hapticView.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 if (Build.VERSION.SDK_INT >= 30 && safeMediaUris.isNotEmpty()) {
                     val request = withContext(Dispatchers.IO) {
                         android.provider.MediaStore.createDeleteRequest(context.contentResolver, safeMediaUris)
@@ -795,23 +797,15 @@ private fun UnlockedPrivateSpace(
                 TextButton(onClick = {
                     deleteTarget = null
                     scope.launch { withContext(Dispatchers.IO) { store.deleteAlbum(album.id) }; reload() }
-                }) { Text("Delete for good", color = LumoraColors.Danger) }
+                }) { Text("Delete ${itemsCount(album.itemCount)} for good", color = LumoraColors.Danger) }
             },
-            dismissButton = { TextButton(onClick = { deleteTarget = null; restoreConfirm = MoveOut(album) }) { Text("Move out instead") } }
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+                    TextButton(onClick = { deleteTarget = null; restoreConfirm = MoveOut(album) }) { Text("Move out") }
+                }
+            }
         )
-    }
-}
-
-@Composable
-private fun ImportOption(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, body: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LumoraColors.Background).clickable(onClick = onClick).padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = LumoraColors.Accent)
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium)
-            Text(body, color = LumoraColors.TextSecondary, fontSize = 12.sp)
-        }
     }
 }
 
@@ -998,8 +992,8 @@ private fun EncryptedAlbumView(
         }
         val keys = remember(list) { list.map { it.id } }
         val positionById = remember(list) { HashMap<String, Int>(list.size * 2).also { m -> list.forEachIndexed { i, it -> m[it.id] = i } } }
-        LazyVerticalGrid(GridCells.Fixed(3), state = gridState,
-            modifier = Modifier.thumbnailSource(locator, gridState) { indexById[it] }
+        LazyVerticalGrid(GridCells.Adaptive(GridTileSize.current(context).dp), state = gridState,
+            modifier = Modifier.pinchToResizeGrid().thumbnailSource(locator, gridState) { indexById[it] }
                 .dragToSelect(gridState, keys, selected, startPadding = 3.dp),
             contentPadding = PaddingValues(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1013,9 +1007,7 @@ private fun EncryptedAlbumView(
                                 else openIndex = positionById[item.id] ?: -1
                             }.semantics { onLongClick("Select") { if (!isSelected) selected.add(item.id); true } }
                             .graphicsLayer { if (isSelected) { scaleX = 0.88f; scaleY = 0.88f } })
-                        if (selected.isNotEmpty()) Icon(if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, null,
-                            tint = if (isSelected) LumoraColors.Accent else Color.White,
-                            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(22.dp))
+                        if (selected.isNotEmpty()) SelectionCheck(isSelected, Modifier.align(Alignment.TopStart))
                     }
                 }
             }
@@ -1235,9 +1227,7 @@ private fun GalleryPickerView(
                         contentScale = ContentScale.Crop)
                     if (photo.isVideo) Icon(Icons.Rounded.PlayCircle, "Video", tint = Color.White,
                         modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).size(20.dp))
-                    Icon(if (isChosen) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, null,
-                        tint = if (isChosen) LumoraColors.Accent else Color.White,
-                        modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(22.dp))
+                    SelectionCheck(isChosen, Modifier.align(Alignment.TopStart))
                 }
             }
         }
@@ -1304,3 +1294,5 @@ private fun MoveOutSheet(target: MoveOut, enabled: Boolean, onDismiss: () -> Uni
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
+
+private fun itemsCount(n: Int) = if (n == 1) "1 item" else "$n items"

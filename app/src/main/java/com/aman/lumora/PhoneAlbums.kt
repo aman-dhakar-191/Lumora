@@ -50,7 +50,9 @@ object PhoneAlbums {
         /** Items that left their old place, so they also leave the Lumora albums that listed them there. */
         val movedKeys: List<String> = emptyList(),
         /** Items that leave their old place only once Android approves removing the originals. */
-        val movedAfterRemoval: List<String> = emptyList()
+        val movedAfterRemoval: List<String> = emptyList(),
+        /** Not reached because the owner tapped Cancel. */
+        val stopped: List<String> = emptyList()
     )
 
     fun target(album: AlbumSummary, hiddenTreeUri: String? = null) =
@@ -104,8 +106,10 @@ object PhoneAlbums {
         photos: List<GalleryPhoto>,
         target: Target,
         move: Boolean,
+        stop: () -> Boolean = { false },
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): Result {
+        val stopped = mutableListOf<String>()
         var done = 0; var skipped = 0; var needsAllFiles = 0; var copiedInstead = 0
         val failed = mutableListOf<String>()
         val removeAfter = mutableListOf<Uri>()
@@ -114,6 +118,7 @@ object PhoneAlbums {
         val movedAfterRemoval = mutableListOf<String>()
         val hiddenNames = target.hiddenTreeUri?.let { hiddenFolderNames(context, Uri.parse(it)) }
         photos.forEachIndexed { index, photo ->
+            if (stop()) { stopped += photo.key; return@forEachIndexed }
             onProgress(index, photos.size)
             if (isInFolder(photo, target)) { skipped++; placed += photo.name; return@forEachIndexed }
             if (hiddenNames != null) {
@@ -143,7 +148,7 @@ object PhoneAlbums {
             }
         }
         onProgress(photos.size, photos.size)
-        return Result(done, skipped, failed, needsAllFiles, copiedInstead, removeAfter, placed, moved, movedAfterRemoval)
+        return Result(done, skipped, failed, needsAllFiles, copiedInstead, removeAfter, placed, moved, movedAfterRemoval, stopped = stopped)
     }
 
     /** One line for the snackbar. */
