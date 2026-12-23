@@ -21,7 +21,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -35,12 +34,13 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.hypot
 
 /** How the pull-down into Private Space looks. Chosen in Private Space's own settings. */
 enum class PrivatePullStyle(val key: String) {
     /** The whole page slides down, with the lock waiting behind it. */
     Sheet("sheet"),
-    /** A lock tile fills as you pull, then grows into Private Space. */
+    /** A lock tile fills as you pull, then becomes the lock as Private Space opens around it. */
     Fill("fill");
 
     companion object {
@@ -88,6 +88,8 @@ class PrivateReveal(initialStyle: PrivatePullStyle) {
     var follow by mutableStateOf(true)
     /** Opened by a pull, so there is a tile on the Albums tab to go back into. */
     var fromPull by mutableStateOf(false)
+    /** Whether Private Space is unlocked, so there is no lock on screen to carry back into the tile. */
+    var unlocked = false
     var height by mutableIntStateOf(0)
     /** Where the lock rests on the locked screen, in window pixels. 0 until measured. */
     var lockRestY by mutableFloatStateOf(0f)
@@ -149,15 +151,21 @@ class PrivateReveal(initialStyle: PrivatePullStyle) {
         }
 }
 
-/** Fill: Private Space is cut to a window that grows out of the lock tile and shrinks back into it. */
+/**
+ * Fill: Private Space opens as a circle around the lock tile, and closes back into it. It is always
+ * the page's own colour, so the only thing seen moving is the tile turning into the lock.
+ */
 fun Modifier.privateMorph(reveal: PrivateReveal): Modifier = graphicsLayer {
     val open = reveal.open.value
     if (reveal.style == PrivatePullStyle.Fill && open < 1f) {
         val center = Offset(size.width / 2f, reveal.originY(this))
-        val tile = Rect(center, 36.dp.toPx())
+        // Just big enough to hold the tile at first, and past the farthest corner at the end.
+        val start = 48.dp.toPx()
+        val end = hypot(size.width / 2f, maxOf(center.y, size.height - center.y))
+        val radius = start + (end - start) * open
         clip = true
-        shape = WindowShape(lerp(tile, Rect(Offset.Zero, size), open), 22.dp.toPx() * (1f - open))
-        // With no tile to shrink into, the window fades out at the end instead of vanishing.
+        shape = WindowShape(Rect(center, radius), radius)
+        // With no tile to close into, the circle fades out at the end instead of vanishing.
         if (!reveal.fromPull) alpha = (open * 3f).coerceIn(0f, 1f)
     }
 }

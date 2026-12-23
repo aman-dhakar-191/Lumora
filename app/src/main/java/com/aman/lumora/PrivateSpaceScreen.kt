@@ -76,7 +76,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -157,13 +156,9 @@ fun PrivateSpaceScreen(
     LaunchedEffect(ready) { if (ready && !asked) { asked = true; unlock() } }
     BackHandler(onBack = onClose)
 
-    val background = LumoraColors.Background
-    val accent = LumoraColors.Accent
-    Box(Modifier.fillMaxSize().drawBehind {
-        // The Fill tile's colour turns into the page's own as it grows.
-        val open = reveal?.takeIf { it.style == PrivatePullStyle.Fill }?.open?.value ?: 1f
-        drawRect(lerp(accent, background, (open * 1.6f).coerceIn(0f, 1f)))
-    }.statusBarsPadding().navigationBarsPadding()) {
+    SideEffect { reveal?.unlocked = unlocked }
+
+    Box(Modifier.fillMaxSize().background(LumoraColors.Background).statusBarsPadding().navigationBarsPadding()) {
         if (!unlocked) LockedView(availability, lockError, onUnlock = ::unlock, onClose = onClose,
             onOpenSettings = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }, reveal = reveal)
         else {
@@ -240,18 +235,30 @@ private fun LockedView(
 
 /**
  * The locked screen's lock. On the way in it starts where the pull is (in the uncovered strip, or
- * in the Fill tile) and travels to its place, growing as it goes.
+ * as the Fill tile itself) and travels to its place, growing as it goes.
  */
 @Composable
 private fun LockBadge(reveal: PrivateReveal?) {
     val hot by remember(reveal) {
         derivedStateOf { reveal != null && reveal.style == PrivatePullStyle.Sheet && reveal.armed && reveal.open.value < 0.25f }
     }
+    // Fill: how much the badge still looks like the tile it came from (1) rather than the lock (0).
+    val tile by remember(reveal) {
+        derivedStateOf {
+            if (reveal != null && reveal.style == PrivatePullStyle.Fill && reveal.fromPull) 1f - reveal.open.value.coerceIn(0f, 1f) else 0f
+        }
+    }
+    val opened = reveal != null && reveal.armed && tile > 0.5f
     Box(Modifier.size(88.dp).onGloballyPositioned { reveal?.lockRestY = it.positionInRoot().y + it.size.height / 2f }) {
         Box(Modifier.fillMaxSize().graphicsLayer {
+            clip = true
+            shape = CircleShape
             val state = reveal ?: return@graphicsLayer
             val open = state.open.value
             if (open >= 1f) return@graphicsLayer
+            val asTile = state.style == PrivatePullStyle.Fill && state.fromPull
+            // The tile's 22dp corners at this size, rounding off into the lock's circle.
+            if (asTile) shape = RoundedCornerShape(27.dp.toPx() + (44.dp.toPx() - 27.dp.toPx()) * open)
             val rest = state.lockRestY
             if (rest <= 0f) { alpha = 0f; return@graphicsLayer }
             val y: Float
@@ -261,12 +268,13 @@ private fun LockBadge(reveal: PrivateReveal?) {
                 from = 0.4f + 0.25f * state.pull.value.coerceIn(0f, 1f)
             } else {
                 y = state.originY(this) + (rest - state.originY(this)) * open
-                from = 0.5f
+                // The tile's size, popped if it was full when let go.
+                from = if (!asTile) 0.5f else if (state.armed) 72f * 1.12f / 88f else 72f / 88f
             }
             translationY = y - rest
             val scale = from + (1f - from) * open
             scaleX = scale; scaleY = scale
-        }.clip(CircleShape).background(if (hot) LumoraColors.Accent else LumoraColors.SurfaceHigh),
+        }.background(if (hot) LumoraColors.Accent else lerp(LumoraColors.SurfaceHigh, LumoraColors.Accent, tile)),
             contentAlignment = Alignment.Center) {
             if (reveal != null && reveal.style == PrivatePullStyle.Sheet) {
                 val showRing by remember(reveal) { derivedStateOf { reveal.open.value < 1f && !hot } }
@@ -275,8 +283,9 @@ private fun LockBadge(reveal: PrivateReveal?) {
                     modifier = Modifier.fillMaxSize(), strokeWidth = 3.dp, color = LumoraColors.Accent,
                     trackColor = Color.Transparent)
             }
-            Icon(if (hot) Icons.Rounded.LockOpen else Icons.Rounded.Lock, null,
-                tint = if (hot) LumoraColors.OnAccent else LumoraColors.Accent, modifier = Modifier.size(40.dp))
+            Icon(if (hot || opened) Icons.Rounded.LockOpen else Icons.Rounded.Lock, null,
+                tint = if (hot) LumoraColors.OnAccent else lerp(LumoraColors.Accent, LumoraColors.OnAccent, tile),
+                modifier = Modifier.size(40.dp))
         }
     }
 }
@@ -1359,7 +1368,7 @@ private fun PullStyleCard(current: PrivatePullStyle, onSelect: (PrivatePullStyle
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         listOf(
             Triple(PrivatePullStyle.Sheet, "Sheet", "The whole page slides down to show the lock."),
-            Triple(PrivatePullStyle.Fill, "Fill", "A lock tile fills as you pull, then grows into Private Space.")
+            Triple(PrivatePullStyle.Fill, "Fill", "A lock tile fills as you pull, then becomes the lock.")
         ).forEach { (style, title, body) ->
             Row(Modifier.fillMaxWidth().selectable(selected = current == style, role = Role.RadioButton) { onSelect(style) }
                 .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
