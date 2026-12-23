@@ -76,6 +76,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 
 /**
  * Tells the gallery not to close Private Space when Lumora stops only because Private Space
@@ -104,7 +113,10 @@ fun PrivateSpaceScreen(
     incoming: List<GalleryPhoto> = emptyList(),
     incomingFromShare: Boolean = false,
     onIncomingHandled: () -> Unit = {},
-    onOriginalsChanged: () -> Unit = {}
+    onOriginalsChanged: () -> Unit = {},
+    /** Drives the way in from the gallery; [ready] turns true once that has finished. */
+    reveal: PrivateReveal? = null,
+    ready: Boolean = true
 ) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
@@ -140,12 +152,20 @@ fun PrivateSpaceScreen(
             onError = { message -> PrivateSpaceGuard.systemScreenOpen = false; lockError = message })
     }
 
-    LaunchedEffect(Unit) { unlock() }
+    // Android's unlock prompt waits for the way in to finish, so it doesn't cover the animation.
+    var asked by remember { mutableStateOf(false) }
+    LaunchedEffect(ready) { if (ready && !asked) { asked = true; unlock() } }
     BackHandler(onBack = onClose)
 
-    Box(Modifier.fillMaxSize().background(LumoraColors.Background).statusBarsPadding().navigationBarsPadding()) {
+    val background = LumoraColors.Background
+    val accent = LumoraColors.Accent
+    Box(Modifier.fillMaxSize().drawBehind {
+        // The Fill tile's colour turns into the page's own as it grows.
+        val open = reveal?.takeIf { it.style == PrivatePullStyle.Fill }?.open?.value ?: 1f
+        drawRect(lerp(accent, background, (open * 1.6f).coerceIn(0f, 1f)))
+    }.statusBarsPadding().navigationBarsPadding()) {
         if (!unlocked) LockedView(availability, lockError, onUnlock = ::unlock, onClose = onClose,
-            onOpenSettings = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) })
+            onOpenSettings = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }, reveal = reveal)
         else {
             // Made here, inside the unlocked branch, so its pictures are gone the moment Private Space locks.
             val albumZoom = rememberAlbumZoom(remember {
@@ -161,25 +181,37 @@ fun PrivateSpaceScreen(
     }
 }
 
+/**
+ * What the Sheet pull uncovers: the locked screen itself, so it is already in place when the page
+ * has slid away. It holds nothing private.
+ */
+@Composable
+fun PrivatePullBackdrop(reveal: PrivateReveal) {
+    Box(Modifier.fillMaxSize().background(LumoraColors.Background).statusBarsPadding().navigationBarsPadding()
+        .clearAndSetSemantics {}) {
+        LockedView(PrivateSpaceLock.Availability.Ready, null, onUnlock = {}, onClose = {}, onOpenSettings = {}, reveal = reveal)
+    }
+}
+
 @Composable
 private fun LockedView(
     availability: PrivateSpaceLock.Availability,
     error: String?,
     onUnlock: () -> Unit,
     onClose: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    reveal: PrivateReveal? = null
 ) {
+    // On the way in, the words and buttons wait until the page is almost there.
+    val detail = Modifier.graphicsLayer { alpha = reveal?.let { PrivatePullMath.detail(it.open.value) } ?: 1f }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(8.dp).then(detail)) {
             IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, "Close", tint = LumoraColors.TextPrimary) }
         }
         Column(Modifier.fillMaxSize().padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center) {
-            Surface(shape = CircleShape, color = LumoraColors.SurfaceHigh, modifier = Modifier.size(88.dp)) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Lock, null, tint = LumoraColors.Accent, modifier = Modifier.size(40.dp))
-                }
-            }
+            LockBadge(reveal)
+            Column(Modifier.fillMaxWidth().then(detail), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(20.dp))
             Text("Private Space", color = LumoraColors.TextPrimary, fontSize = 24.sp, fontFamily = TitleFont, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
@@ -201,6 +233,50 @@ private fun LockedView(
                     Icon(Icons.Rounded.Fingerprint, null); Spacer(Modifier.width(10.dp)); Text("Unlock")
                 }
             }
+            }
+        }
+    }
+}
+
+/**
+ * The locked screen's lock. On the way in it starts where the pull is (in the uncovered strip, or
+ * in the Fill tile) and travels to its place, growing as it goes.
+ */
+@Composable
+private fun LockBadge(reveal: PrivateReveal?) {
+    val hot by remember(reveal) {
+        derivedStateOf { reveal != null && reveal.style == PrivatePullStyle.Sheet && reveal.armed && reveal.open.value < 0.25f }
+    }
+    Box(Modifier.size(88.dp).onGloballyPositioned { reveal?.lockRestY = it.positionInRoot().y + it.size.height / 2f }) {
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            val state = reveal ?: return@graphicsLayer
+            val open = state.open.value
+            if (open >= 1f) return@graphicsLayer
+            val rest = state.lockRestY
+            if (rest <= 0f) { alpha = 0f; return@graphicsLayer }
+            val y: Float
+            val from: Float
+            if (state.style == PrivatePullStyle.Sheet) {
+                y = PrivatePullMath.sheetLockY(state.pageOffset(this), state.height.toFloat(), rest)
+                from = 0.4f + 0.25f * state.pull.value.coerceIn(0f, 1f)
+            } else {
+                y = state.originY(this) + (rest - state.originY(this)) * open
+                from = 0.5f
+            }
+            translationY = y - rest
+            val scale = from + (1f - from) * open
+            scaleX = scale; scaleY = scale
+        }.clip(CircleShape).background(if (hot) LumoraColors.Accent else LumoraColors.SurfaceHigh),
+            contentAlignment = Alignment.Center) {
+            if (reveal != null && reveal.style == PrivatePullStyle.Sheet) {
+                val showRing by remember(reveal) { derivedStateOf { reveal.open.value < 1f && !hot } }
+                if (showRing) CircularProgressIndicator(
+                    progress = { if (reveal.open.value > 0f) 1f - reveal.open.value else reveal.pull.value.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxSize(), strokeWidth = 3.dp, color = LumoraColors.Accent,
+                    trackColor = Color.Transparent)
+            }
+            Icon(if (hot) Icons.Rounded.LockOpen else Icons.Rounded.Lock, null,
+                tint = if (hot) LumoraColors.OnAccent else LumoraColors.Accent, modifier = Modifier.size(40.dp))
         }
     }
 }
@@ -1252,10 +1328,13 @@ private fun GalleryPickerView(
 private fun PrivateSettingsView(addPhotos: Boolean, onAddPhotosChange: (Boolean) -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
     var shareTarget by remember { mutableStateOf(PrivateSpaceSettings.shareTargetEnabled(context)) }
+    var pullStyle by remember { mutableStateOf(PrivateSpaceSettings.pullStyle(context)) }
     BackHandler(onBack = onBack)
     Column(Modifier.fillMaxSize()) {
         PrivateTopBar("Private Space settings", "Only shown while Private Space is unlocked", onBack)
-        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            PullStyleCard(pullStyle) { pullStyle = it; PrivateSpaceSettings.setPullStyle(context, it) }
             PrivateSwitchRow("Add photos to private albums",
                 "Adds Add photos in Private Space and a Private Space button when you select photos in the gallery. " +
                     "Your private albums are listed only after you unlock with your screen lock.",
@@ -1268,6 +1347,29 @@ private fun PrivateSettingsView(addPhotos: Boolean, onAddPhotosChange: (Boolean)
                 checked = shareTarget && addPhotos, enabled = addPhotos) { on ->
                 shareTarget = on
                 PrivateSpaceSettings.setShareTargetEnabled(context, on)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PullStyleCard(current: PrivatePullStyle, onSelect: (PrivatePullStyle) -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface).padding(vertical = 8.dp)) {
+        Text("Pull-down animation", color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+        listOf(
+            Triple(PrivatePullStyle.Sheet, "Sheet", "The whole page slides down to show the lock."),
+            Triple(PrivatePullStyle.Fill, "Fill", "A lock tile fills as you pull, then grows into Private Space.")
+        ).forEach { (style, title, body) ->
+            Row(Modifier.fillMaxWidth().selectable(selected = current == style, role = Role.RadioButton) { onSelect(style) }
+                .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, color = LumoraColors.TextPrimary)
+                    Spacer(Modifier.height(2.dp))
+                    Text(body, color = LumoraColors.TextSecondary, fontSize = 12.sp)
+                }
+                Spacer(Modifier.width(12.dp))
+                RadioButton(selected = current == style, onClick = null)
             }
         }
     }

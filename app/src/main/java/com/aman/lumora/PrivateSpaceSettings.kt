@@ -5,12 +5,21 @@ import android.content.Context
 import android.content.pm.PackageManager
 
 /**
- * Switches that live only in Private Space's own settings, reachable while it is unlocked.
- * Both are off until the owner turns them on, so nothing outside Private Space hints at it.
+ * Settings that live only in Private Space, reachable while it is unlocked. The switches are off
+ * until the owner turns them on, so nothing outside Private Space hints at it.
  */
 object PrivateSpaceSettings {
     private const val PREFS = "private_space_settings"
     private const val ADD_PHOTOS = "add_photos_to_albums"
+    private const val PULL_STYLE = "pull_style"
+
+    /** Which animation the hidden pull-down on the Albums tab plays. */
+    fun pullStyle(context: Context): PrivatePullStyle = PrivatePullStyle.of(
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PULL_STYLE, null))
+
+    fun setPullStyle(context: Context, style: PrivatePullStyle) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(PULL_STYLE, style.key).apply()
+    }
 
     /** Lets photos be added straight into an existing private album (in Private Space and from the gallery). */
     fun addPhotosEnabled(context: Context): Boolean =
