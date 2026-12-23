@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import androidx.exifinterface.media.ExifInterface
 import com.aman.lumora.agent.Places
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -131,7 +132,13 @@ fun GalleryDayHeader(title: String, photos: List<GalleryPhoto>, showAlbums: Bool
     val context = LocalContext.current
     val key = remember(photos, showAlbums) { DayLabels.key(photos, showAlbums) }
     var label by remember(key) { mutableStateOf(DayLabels.cached(key)) }
-    LaunchedEffect(key) { if (label == null) label = DayLabels.label(context, key, photos, showAlbums) }
+    LaunchedEffect(key) {
+        if (label == null) {
+            // Headers that only flash by while scrolling never start reading files.
+            delay(250)
+            label = DayLabels.label(context, key, photos, showAlbums)
+        }
+    }
     DayHeader(title, label)
 }
 

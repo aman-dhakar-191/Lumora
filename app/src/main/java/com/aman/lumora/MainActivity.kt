@@ -2199,7 +2199,7 @@ internal fun LazyGridScope.photoTiles(
             // Selection eases the tile in rather than snapping.
             val inset by animateDpAsState(if (isSelected) 8.dp else 0.dp, spring(stiffness = Spring.StiffnessMediumLow), label = "tileInset")
             AsyncImage(photo.uri, null, Modifier.fillMaxSize().padding(inset)
-                .clip(RoundedCornerShape(4.dp + inset / 2)), contentScale = ContentScale.Crop,
+                .clip(RoundedCornerShape(4.dp + inset / 2)).background(LumoraColors.SurfaceHigh), contentScale = ContentScale.Crop,
                 onSuccess = { state -> locator?.rememberThumbnail(photo.key, state.result.memoryCacheKey) })
             if (photo.isVideo) {
                 VideoDurationBadge(rememberVideoDuration(photo), Modifier.align(Alignment.BottomEnd).padding(6.dp))

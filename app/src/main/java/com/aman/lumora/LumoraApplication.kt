@@ -8,6 +8,9 @@ import coil.decode.VideoFrameDecoder
 class LumoraApplication : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
-            .components { add(VideoFrameDecoder.Factory()) }
+            .components {
+                add(MediaThumbnailFetcher.Factory())
+                add(VideoFrameDecoder.Factory())
+            }
             .build()
 }

@@ -1157,6 +1157,8 @@ private fun EncryptedThumbnail(store: PrivateSpaceStore, item: PrivateSpaceStore
     var failed by remember(item.id) { mutableStateOf(false) }
     LaunchedEffect(item.id) {
         if (bitmap != null) return@LaunchedEffect
+        // A tile that only flashes by shouldn't start decrypting a whole file.
+        delay(120)
         val loaded = PrivateThumbnails.gate.withPermit {
             withContext(Dispatchers.IO) { runCatching { decodePrivate(context, store, item, 360) }.getOrNull() }
         }
