@@ -61,4 +61,15 @@ class BinRulesTest {
         assertEquals("b.jpg", BinRules.freeName("b.jpg") { it in taken })
         assertEquals("c (2)", BinRules.freeName("c") { it == "c" })
     }
+
+    @Test
+    fun exactlyOneSideAsksBeforeAChange() {
+        fun android(items: Boolean = true, bin: Boolean = true, allFiles: Boolean = false, purge: Boolean = false) =
+            BinRules.androidAsks(items, bin, allFiles, purge)
+        assertTrue(android())
+        assertFalse(android(allFiles = true))
+        assertTrue(android(allFiles = true, purge = true))
+        assertFalse(android(items = false))
+        assertFalse(android(bin = false))
+    }
 }

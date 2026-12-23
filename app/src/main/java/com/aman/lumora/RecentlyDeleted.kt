@@ -1,5 +1,6 @@
 package com.aman.lumora
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -43,6 +44,14 @@ object BinRules {
     fun cleanTrashedName(name: String) = name.replace(Regex("^\\.trashed-\\d+-"), "")
 
     /** Android sets a binned item to expire 30 days after it went in, so that is when it was deleted. */
+    /**
+     * True when Android's own prompt is the one question for a change, so Lumora adds none. With All
+     * files access Lumora changes phone items itself, and Android's prompt can't be relied on to show.
+     * A purge is only for items Lumora already couldn't delete itself.
+     */
+    fun androidAsks(hasPhoneItems: Boolean, androidBin: Boolean, allFilesAccess: Boolean, purge: Boolean) =
+        hasPhoneItems && androidBin && (purge || !allFilesAccess)
+
     fun deletedAtFromExpiry(expiresSeconds: Long, nowSeconds: Long) =
         if (expiresSeconds > 0) minOf(expiresSeconds - ANDROID_KEEP_DAYS * DAY, nowSeconds) else nowSeconds
 
@@ -241,6 +250,17 @@ object RecentlyDeleted {
 
     fun deleteRequest(context: Context, uris: List<Uri>) =
         if (Build.VERSION.SDK_INT >= 30) MediaStore.createDeleteRequest(context.contentResolver, uris) else null
+
+    /**
+     * Moves items into or out of Android's bin without a prompt. This works only with All files
+     * access; returns the items Android didn't let Lumora change.
+     */
+    fun setTrashedDirect(context: Context, uris: List<Uri>, trashed: Boolean): List<Uri> {
+        if (Build.VERSION.SDK_INT < 30 || !LumoraOnlyFolders.hasAllFilesAccess()) return uris
+        val args = Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE) }
+        val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, if (trashed) 1 else 0) }
+        return uris.filterNot { uri -> runCatching { context.contentResolver.update(uri, values, args) > 0 }.getOrDefault(false) }
+    }
 
     /**
      * Deletes binned items without a prompt. This works only with All files access; returns the
