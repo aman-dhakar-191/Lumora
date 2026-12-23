@@ -999,8 +999,8 @@ private fun PrivateTopBar(title: String, subtitle: String, onBack: () -> Unit, a
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Back", tint = LumoraColors.TextPrimary) }
         Column(Modifier.weight(1f).padding(start = 4.dp)) {
-            Text(title, color = LumoraColors.TextPrimary, fontSize = 18.sp, fontFamily = TitleFont, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, color = LumoraColors.TextSecondary, fontSize = 12.sp)
+            Text(title, color = LumoraColors.TextPrimary, fontSize = 22.sp, fontFamily = TitleFont, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = LumoraColors.TextSecondary, fontSize = 13.sp)
         }
         actions()
     }
@@ -1313,41 +1313,50 @@ private fun GalleryPickerView(
     onCancel: () -> Unit,
     onDone: (List<GalleryPhoto>) -> Unit
 ) {
+    val context = LocalContext.current
     val chosen = remember { mutableStateListOf<String>() }
     var folder by remember { mutableStateOf<String?>(null) }
     val folders = remember(photos) { photos.groupBy { it.albumName }.entries.sortedByDescending { it.value.size }.map { it.key }.filter { it.isNotBlank() } }
-    val shown = remember(photos, folder) { if (folder == null) photos else photos.filter { it.albumName == folder } }
+    // The same order, day headers, tile size and selection look as the gallery's grid.
+    val sort = GridSortSetting.current(context)
+    val shown = remember(photos, folder, sort) {
+        sort.sort(if (folder == null) photos else photos.filter { it.albumName == folder }, GridSort.gallery)
+    }
+    val days = remember(shown, sort) {
+        if (!sort.field.isDate) null else DayGroups.group(shown, { sort.dayOf(it, GridSort.gallery) ?: 0L })
+    }
+    fun toggle(photo: GalleryPhoto) { if (!chosen.remove(photo.key)) chosen.add(photo.key) }
     BackHandler(onBack = onCancel)
     Column(Modifier.fillMaxSize()) {
         PrivateTopBar(if (targetName != null) "Add to $targetName" else "Add photos",
-            if (chosen.isEmpty()) "Pick photos and videos to encrypt" else "${chosen.size} selected", onCancel)
+            if (chosen.isEmpty()) "Pick photos and videos to encrypt" else "${chosen.size} selected", onCancel) {
+            GridSortButton(sort) { GridSortSetting.set(context, it) }
+        }
         if (photos.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                 Text("No photos to show. Allow Lumora to see your photos first.", color = LumoraColors.TextSecondary, textAlign = TextAlign.Center)
             }
             return@Column
         }
-        LazyRow(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { FilterChip(selected = folder == null, onClick = { folder = null }, label = { Text("All") }) }
-            items(folders, key = { it }) { name ->
-                FilterChip(selected = folder == name, onClick = { folder = name }, label = { Text(name, maxLines = 1) })
-            }
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { PillChip("All", selected = folder == null) { folder = null } }
+            items(folders, key = { it }) { name -> PillChip(name, selected = folder == name) { folder = name } }
         }
         val pickerState = rememberLazyGridState()
         val shownKeys = remember(shown) { shown.map { it.key } }
-        LazyVerticalGrid(GridCells.Fixed(4), state = pickerState, contentPadding = PaddingValues(3.dp),
-            modifier = Modifier.weight(1f).dragToSelect(pickerState, shownKeys, chosen, startPadding = 3.dp),
+        LazyVerticalGrid(GridCells.Adaptive(GridTileSize.current(context).dp), state = pickerState,
+            contentPadding = PaddingValues(3.dp),
+            modifier = Modifier.weight(1f).pinchToResizeGrid().dragToSelect(pickerState, shownKeys, chosen, startPadding = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            items(shown, key = { it.key }) { photo ->
-                val isChosen = photo.key in chosen
-                Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(4.dp)).background(LumoraColors.Surface)
-                    .clickable { if (isChosen) chosen.remove(photo.key) else chosen.add(photo.key) }) {
-                    AsyncImage(photo.uri, photo.name, Modifier.fillMaxSize().graphicsLayer { if (isChosen) { scaleX = 0.88f; scaleY = 0.88f } },
-                        contentScale = ContentScale.Crop)
-                    if (photo.isVideo) Icon(Icons.Rounded.PlayCircle, "Video", tint = Color.White,
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).size(20.dp))
-                    SelectionCheck(isChosen, Modifier.align(Alignment.TopStart))
+            val tiles: androidx.compose.foundation.lazy.grid.LazyGridScope.(List<GalleryPhoto>) -> Unit = { group ->
+                photoTiles(group, chosen, onOpen = ::toggle, onLongPress = ::toggle, locator = null, cornerLabel = null)
+            }
+            if (days == null) tiles(shown)
+            else days.forEachIndexed { i, day ->
+                item(span = { GridItemSpan(maxLineSpan) }, key = "day:$i:${day.epochDay}") {
+                    GalleryDayHeader(day.title, day.items, showAlbums = folder == null)
                 }
+                tiles(day.items)
             }
         }
         Button(enabled = chosen.isNotEmpty(), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).height(48.dp),
