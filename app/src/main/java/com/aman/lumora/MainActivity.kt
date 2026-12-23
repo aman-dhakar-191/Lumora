@@ -336,10 +336,12 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         scope.launch(Dispatchers.IO) { libraryStore.save(next) }
     }
     var snackbarUndo by remember { mutableStateOf<(() -> Unit)?>(null) }
-    fun toast(message: String, undo: (() -> Unit)? = null) { snackbarUndo = undo; snackbar = message }
+    // Counted so the same words twice in a row still show again, each with its own Undo.
+    var snackbarCount by remember { mutableIntStateOf(0) }
+    fun toast(message: String, undo: (() -> Unit)? = null) { snackbarUndo = undo; snackbar = message; snackbarCount++ }
     // Set by the Undo on a delete message; runs further down, where the restore can be asked for.
     var undoDelete by remember { mutableStateOf<BinAction?>(null) }
-    LaunchedEffect(snackbar) {
+    LaunchedEffect(snackbar, snackbarCount) {
         val message = snackbar ?: return@LaunchedEffect
         val undo = snackbarUndo
         snackbarUndo = null
@@ -2550,7 +2552,7 @@ private fun PermissionPrompt(blocked: Boolean, onGrant: () -> Unit) {
             Spacer(Modifier.height(18.dp))
             Text("Your gallery, reimagined", color = LumoraColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
-            Text(if (blocked) "Android isn't asking any more. Allow Photos and videos for Lumora in Settings. They never leave this phone."
+            Text(if (blocked) "To show your photos, allow Photos and videos for Lumora in Settings. They never leave this phone."
                 else "Allow photo access so Lumora can show your photos. They never leave this phone.", color = LumoraColors.TextSecondary,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             Spacer(Modifier.height(22.dp))
