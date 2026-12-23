@@ -28,6 +28,7 @@ import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -145,10 +146,18 @@ fun PrivateSpaceScreen(
     Box(Modifier.fillMaxSize().background(LumoraColors.Background).statusBarsPadding().navigationBarsPadding()) {
         if (!unlocked) LockedView(availability, lockError, onUnlock = ::unlock, onClose = onClose,
             onOpenSettings = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) })
-        else UnlockedPrivateSpace(store, onRestoreToLumora,
-            onLock = { unlocked = false; PrivateThumbnails.cache.evictAll() }, onClose = onClose,
-            galleryPhotos = galleryPhotos, incoming = incoming, incomingFromShare = incomingFromShare,
-            onIncomingHandled = onIncomingHandled, onOriginalsChanged = onOriginalsChanged)
+        else {
+            // Made here, inside the unlocked branch, so its pictures are gone the moment Private Space locks.
+            val albumZoom = rememberAlbumZoom(remember {
+                context.getSharedPreferences("lumora_settings", android.content.Context.MODE_PRIVATE).getBoolean("motion_screens", true)
+            })
+            AlbumZoomHost(albumZoom, Modifier.fillMaxSize()) {
+                UnlockedPrivateSpace(store, onRestoreToLumora,
+                    onLock = { unlocked = false; PrivateThumbnails.cache.evictAll() }, onClose = onClose,
+                    galleryPhotos = galleryPhotos, incoming = incoming, incomingFromShare = incomingFromShare,
+                    onIncomingHandled = onIncomingHandled, onOriginalsChanged = onOriginalsChanged)
+            }
+        }
     }
 }
 
@@ -252,6 +261,9 @@ private fun UnlockedPrivateSpace(
     var newAlbumFor by remember { mutableStateOf<PendingAdd?>(null) }
     var pendingOriginals by remember { mutableStateOf<PendingOriginals?>(null) }
     var addPhotosEnabled by remember { mutableStateOf(PrivateSpaceSettings.addPhotosEnabled(context)) }
+    val albumZoom = LocalAlbumZoom.current
+    // Kept here so the list is where it was when an album shrinks back into its row.
+    val homeList = rememberLazyListState()
 
     suspend fun reload() {
         albums = withContext(Dispatchers.IO) { runCatching { store.albums() }.getOrDefault(emptyList()) }
@@ -529,7 +541,9 @@ private fun UnlockedPrivateSpace(
 
     when (val current = view) {
         is PrivateView.Encrypted -> {
-            EncryptedAlbumView(store, current.album, onBack = { view = PrivateView.Home }, onLock = { leave(onLock) },
+            EncryptedAlbumView(store, current.album,
+                onBack = { albumZoom.closeFrom { view = PrivateView.Home } },
+                onLock = { leave(onLock) },
                 busy = progress != null, progress = progress, progressFraction = progressFraction, notice = notice,
                 onDismissNotice = { notice = null },
                 onAddPhotos = if (addPhotosEnabled) ({ view = PrivateView.Picker(current.album) }) else null,
@@ -605,7 +619,8 @@ private fun UnlockedPrivateSpace(
         is PrivateView.HiddenStored -> {
             val album = hiddenStorageAlbums.firstOrNull { it.id == current.id }
             if (album != null) {
-                HiddenStoredAlbumView(hiddenStore, album, onBack = { view = PrivateView.Home })
+                HiddenStoredAlbumView(hiddenStore, album,
+                    onBack = { albumZoom.closeFrom { view = PrivateView.Home } })
                 return
             }
             view = PrivateView.Home
@@ -623,7 +638,8 @@ private fun UnlockedPrivateSpace(
             IconButton(onClick = { view = PrivateView.Settings }) { Icon(Icons.Rounded.Settings, "Private Space settings", tint = LumoraColors.TextPrimary) }
             IconButton(onClick = { leave(onLock) }) { Icon(Icons.Rounded.Lock, "Lock now", tint = LumoraColors.Accent) }
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 24.dp),
+        LazyColumn(Modifier.fillMaxSize(), state = homeList,
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -670,6 +686,7 @@ private fun UnlockedPrivateSpace(
                     title = album.name,
                     subtitle = mediaCountText(album.itemCount - album.videoCount, album.videoCount),
                     coverContent = coverContent,
+                    zoomId = "private:${album.id}",
                     onClick = { view = PrivateView.Encrypted(album) },
                     onMenu = { menu = true }
                 ) {
@@ -701,6 +718,7 @@ private fun UnlockedPrivateSpace(
                     icon = Icons.Rounded.VisibilityOff,
                     title = album.name,
                     subtitle = "${album.itemCount} items · not encrypted",
+                    zoomId = "private-hidden:${album.id}",
                     onClick = { view = PrivateView.HiddenStored(album.id) },
                     onMenu = { menu = true }
                 ) {
@@ -812,11 +830,14 @@ private fun PrivateRow(
     subtitle: String,
     cover: Uri? = null,
     coverContent: (@Composable () -> Unit)? = null,
+    zoomId: String,
     onClick: () -> Unit,
     onMenu: () -> Unit,
     menu: @Composable () -> Unit
 ) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface).clickable(onClick = onClick)
+    val zoom = LocalAlbumZoom.current
+    Row(Modifier.albumZoomOrigin(zoomId).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
+        .clickable { zoom.openFrom(zoomId, onClick) }
         .padding(start = 12.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
             when {
