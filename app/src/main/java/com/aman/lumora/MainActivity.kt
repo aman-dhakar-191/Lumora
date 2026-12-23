@@ -530,6 +530,10 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     val filteredHomePhotos = homePhotos
     val albumPhotos = sortedPhotos.filterNot { it.isVideo }
     val albumVideos = sortedPhotos.filter { it.isVideo }
+    // What the All photos and Videos screens show after a search. The grid, the viewer and Select all
+    // must all use these, or Select all picks items the search has hidden.
+    val shownAllPhotos = albumPhotos.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
+    val shownVideos = albumVideos.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
     val videoCount = homePhotos.count { it.isVideo }
     val imageCount = homePhotos.size - videoCount
     val openAlbum = allAlbums.firstOrNull { it.key == openAlbumKey }
@@ -855,7 +859,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     onClear = { selected.clear() },
                     onSelectAll = {
                         val all = if (showBin) binItems.map { it.key } else when {
-                            openAlbum != null -> openAlbumPhotos; showAlbumVideos -> albumVideos; showAlbumAllPhotos -> albumPhotos; else -> filteredHomePhotos
+                            openAlbum != null -> openAlbumPhotos; showAlbumVideos -> shownVideos; showAlbumAllPhotos -> shownAllPhotos; else -> filteredHomePhotos
                         }.map { it.key }
                         selected.clear(); selected.addAll(all)
                     }
@@ -997,9 +1001,10 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     onDeleteWaiting = { runBin(BinAction(BinAction.Kind.Purge, media = binNeedsApproval)) },
                     onChangeKeep = { goTo(Tab.Settings) }
                 )
-                shown == "all" -> PhotoGrid(albumPhotos.filter { search.isBlank() || it.name.contains(search, ignoreCase = true) },
-                    selected, loading, grouped = search.isBlank(), emptyText = "No photos found on this device.",
-                    onOpen = { openPhoto(albumPhotos, it) }, onLongPress = ::toggle, locator = thumbnailLocator, sort = gridSort)
+                shown == "all" -> PhotoGrid(shownAllPhotos,
+                    selected, loading, grouped = search.isBlank(),
+                    emptyText = if (search.isNotBlank()) "No photos match \"$search\"" else "No photos found on this device.",
+                    onOpen = { openPhoto(shownAllPhotos, it) }, onLongPress = ::toggle, locator = thumbnailLocator, sort = gridSort)
                 shown == "videos" -> {
                     Column(Modifier.fillMaxSize()) {
                         if (!videoAccess) {
@@ -1013,9 +1018,9 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                                 }) { Text("Allow") }
                             }
                         }
-                        PhotoGrid(albumVideos, selected, loading, grouped = search.isBlank(),
-                            emptyText = if (!videoAccess) "Allow video access to see your videos." else "No videos found on this device.",
-                            onOpen = { openPhoto(albumVideos, it) }, onLongPress = ::toggle, locator = thumbnailLocator, sort = gridSort)
+                        PhotoGrid(shownVideos, selected, loading, grouped = search.isBlank(),
+                            emptyText = if (search.isNotBlank()) "No videos match \"$search\"" else if (!videoAccess) "Allow video access to see your videos." else "No videos found on this device.",
+                            onOpen = { openPhoto(shownVideos, it) }, onLongPress = ::toggle, locator = thumbnailLocator, sort = gridSort)
                     }
                 }
                 else -> AlbumsScreen(
