@@ -89,7 +89,18 @@ data class Library(
     data class PickedMedia(val uri: String, val name: String, val mimeType: String, val dateSeconds: Long) {
         val key get() = "picked:$uri"
     }
-    data class LumoraAlbum(val id: String, val name: String, val createdAt: Long, val items: List<String>) {
+    data class LumoraAlbum(
+        val id: String,
+        val name: String,
+        val createdAt: Long,
+        val items: List<String>,
+        /**
+         * The album's own folder, e.g. `Pictures/Lumora/Trips`, given the first time photos are
+         * copied or moved into it. It keeps its name when the album is renamed. Null for albums
+         * that only ever held photos where they already were.
+         */
+        val folder: String? = null
+    ) {
         val key get() = "lumora:$id"
     }
     data class LumoraOnlyFolder(val treeUri: String, val name: String, val folderPath: String) {
@@ -102,6 +113,7 @@ data class Library(
     }
     fun renameAlbum(id: String, name: String) = copy(albums = albums.map { if (it.id == id) it.copy(name = name.trim().take(80)) else it })
     fun deleteAlbum(id: String) = copy(albums = albums.filterNot { it.id == id })
+    fun withFolder(id: String, folder: String) = copy(albums = albums.map { if (it.id == id) it.copy(folder = folder) else it })
     fun addTo(id: String, keys: Collection<String>) =
         copy(albums = albums.map { if (it.id == id) it.copy(items = (it.items + keys).distinct()) else it })
     fun removeFrom(id: String, keys: Collection<String>) =
@@ -123,7 +135,7 @@ class LibraryStore(context: Context, private val wrapper: KeyWrapper = KeystoreK
             Library(
                 albums = json.optJSONArray("albums").objects().map { a ->
                     Library.LumoraAlbum(a.getString("id"), a.getString("name"), a.optLong("createdAt"),
-                        a.optJSONArray("items").strings())
+                        a.optJSONArray("items").strings(), a.optString("folder").ifBlank { null })
                 },
                 // The old "hide in Lumora only" list is retired: those albums show in Lumora again.
                 lumoraOnly = json.optJSONArray("lumoraOnly").objects().map { f ->
@@ -146,7 +158,7 @@ class LibraryStore(context: Context, private val wrapper: KeyWrapper = KeystoreK
             .put("albums", JSONArray().apply {
                 library.albums.forEach { a ->
                     put(JSONObject().put("id", a.id).put("name", a.name).put("createdAt", a.createdAt)
-                        .put("items", JSONArray(a.items)))
+                        .put("items", JSONArray(a.items)).apply { a.folder?.let { put("folder", it) } })
                 }
             })
             .put("lumoraOnly", JSONArray().apply {

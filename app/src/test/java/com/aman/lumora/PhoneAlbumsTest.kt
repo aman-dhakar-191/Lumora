@@ -23,4 +23,12 @@ class PhoneAlbumsTest {
             PhoneAlbums.summary(PhoneAlbums.Result(done = 2, failedKeys = listOf("ms:1")), target, move = true))
         assertEquals("Nothing was added to Camera.", PhoneAlbums.summary(PhoneAlbums.Result(), target, move = false))
     }
+
+    @Test
+    fun lumoraAlbumGetsItsOwnFolderInPicturesLumora() {
+        assertEquals("Pictures/Lumora/Goa trip", PhoneAlbums.lumoraAlbumFolder("Goa/trip") { false })
+        val taken = setOf("Pictures/Lumora/Trips", "Pictures/Lumora/Trips 2")
+        assertEquals("Pictures/Lumora/Trips 3", PhoneAlbums.lumoraAlbumFolder("Trips") { it in taken })
+        assertEquals("Pictures/Lumora/Album", PhoneAlbums.lumoraAlbumFolder(" / ") { false })
+    }
 }
