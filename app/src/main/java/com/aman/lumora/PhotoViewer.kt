@@ -25,8 +25,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -60,6 +62,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -363,7 +366,7 @@ fun <T> MediaViewer(
                     offsetY = offsetY.coerceIn(-maxY, maxY)
                 }
                 var pageSize by remember { mutableStateOf(IntSize.Zero) }
-                val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+                fun zoomBy(zoomChange: Float, panChange: Offset) {
                     val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
                     scale = nextScale
                     zoomScales[photoKey] = nextScale
@@ -402,9 +405,6 @@ fun <T> MediaViewer(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
-                            // Gestures come before the zoom layer so they read finger movement
-                            // in screen pixels. After it, a pan at 2.5x moved the photo 2.5x slower.
-                            .transformable(transformState, enabled = scale > 1f && !photoIsVideo)
                             .pointerInput(photoKey, scale <= 1.001f, dragToCloseDirection, closing) {
                                 if (scale > 1.001f || dragToCloseDirection == "off" || closing || photoIsVideo) return@pointerInput
                                 var total = 0f
@@ -457,6 +457,32 @@ fun <T> MediaViewer(
                                         }
                                     }
                                 })
+                            }
+                            // Gestures come before the zoom layer so they read finger movement
+                            // in screen pixels. This one is last, so it sees two fingers before
+                            // swipe-to-close and the pager can take them. One finger is left to
+                            // those two until the photo is zoomed, then it pans.
+                            .pointerInput(photoKey) {
+                                if (photoIsVideo) return@pointerInput
+                                awaitEachGesture {
+                                    var moved = Offset.Zero
+                                    var panning = false
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val fingers = event.changes.count { it.pressed }
+                                        if (fingers >= 2 || scale > 1.001f) {
+                                            val pan = event.calculatePan()
+                                            moved += pan
+                                            // Leave a still finger alone, so double tap keeps working.
+                                            if (fingers >= 2 || moved.getDistance() > viewConfiguration.touchSlop) panning = true
+                                            if (panning) {
+                                                zoomBy(event.calculateZoom(), pan)
+                                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            }
+                                        }
+                                    } while (event.changes.any { it.pressed })
+                                }
                             }
                             .graphicsLayer {
                                 scaleX = scale

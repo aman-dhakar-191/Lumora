@@ -509,9 +509,25 @@ private fun UnlockedPrivateSpace(
         picker.launch(null)
     }
 
+    // Closing or locking cancels the running job part way, so ask first.
+    var leaving by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun leave(action: () -> Unit) { if (progress != null) leaving = action else action() }
+    BackHandler(enabled = progress != null) { leaving = onClose }
+    LaunchedEffect(progress == null) { if (progress == null) leaving = null }
+    leaving?.let { action ->
+        AlertDialog(
+            onDismissRequest = { leaving = null },
+            title = { Text("Stop before it finishes?") },
+            text = { Text("Private Space is still working. If you stop now, the items not done yet stay where they are, " +
+                "and originals already copied may still show in galleries.") },
+            confirmButton = { TextButton(onClick = { leaving = null; action() }) { Text("Stop", color = LumoraColors.Danger) } },
+            dismissButton = { TextButton(onClick = { leaving = null }) { Text("Keep going") } }
+        )
+    }
+
     when (val current = view) {
         is PrivateView.Encrypted -> {
-            EncryptedAlbumView(store, current.album, onBack = { view = PrivateView.Home }, onLock = onLock,
+            EncryptedAlbumView(store, current.album, onBack = { view = PrivateView.Home }, onLock = { leave(onLock) },
                 busy = progress != null, progress = progress, progressFraction = progressFraction, notice = notice,
                 onDismissNotice = { notice = null },
                 onAddPhotos = if (addPhotosEnabled) ({ view = PrivateView.Picker(current.album) }) else null,
@@ -597,13 +613,13 @@ private fun UnlockedPrivateSpace(
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, "Close Private Space", tint = LumoraColors.TextPrimary) }
+            IconButton(onClick = { leave(onClose) }) { Icon(Icons.Rounded.Close, "Close Private Space", tint = LumoraColors.TextPrimary) }
             Column(Modifier.weight(1f).padding(start = 4.dp)) {
                 Text("Private Space", color = LumoraColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 Text("Encrypted · hidden from every gallery, Lumora included · locks when you leave", color = LumoraColors.TextSecondary, fontSize = 12.sp)
             }
             IconButton(onClick = { view = PrivateView.Settings }) { Icon(Icons.Rounded.Settings, "Private Space settings", tint = LumoraColors.TextPrimary) }
-            IconButton(onClick = onLock) { Icon(Icons.Rounded.Lock, "Lock now", tint = LumoraColors.Accent) }
+            IconButton(onClick = { leave(onLock) }) { Icon(Icons.Rounded.Lock, "Lock now", tint = LumoraColors.Accent) }
         }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The window behind the dark interface is dark too, so opening Lumora doesn't flash white. -->
+    <style name="Theme.Lumora" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/lumora_background</item>
+    </style>
+</resources>

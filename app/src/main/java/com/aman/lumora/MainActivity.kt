@@ -51,6 +51,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -783,6 +784,10 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         startPhoneTransfer(PhoneAlbums.Target(album.name, folder, lumoraAlbumId = album.id), items)
     }
 
+    val screenStates = rememberSaveableStateHolder()
+    // A screen opened afresh starts at the top; only Back and tab switches restore where you were.
+    fun freshScreen(key: String) = screenStates.removeState(key)
+
     BackHandler(enabled = !privateOpen && (selecting || openAlbumKey != null || showAlbumVideos || showAlbumAllPhotos || showBin || searchOpen || tab != Tab.Photos)) {
         when {
             selecting -> selected.clear()
@@ -900,6 +905,8 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 enabled = hasAccess && screen != "access" && screen != "settings", onRefresh = { pullRefresh() })) {
             AnimatedContent(targetState = screen, modifier = Modifier.fillMaxSize(),
                 transitionSpec = { if (motion.screens) screenTransition(initialState, targetState) else EnterTransition.None togetherWith ExitTransition.None }, label = "screen") { shown ->
+            // Keeps each screen's scroll position, so Back returns to where you were.
+            screenStates.SaveableStateProvider(shown) {
             when {
                 shown == "access" -> PermissionPrompt { permissionLauncher.launch(permissions) }
                 shown == "settings" -> SettingsScreen(
@@ -1027,11 +1034,11 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     photos = timeline,
                     videoAccess = videoAccess,
                     pinnedAlbums = (visibleLumoraAlbums + visibleDeviceAlbums).filter { it.key in pinned },
-                    onOpenAll = { showAlbumAllPhotos = true; showAlbumVideos = false; selected.clear(); search = ""; searchOpen = false },
-                    onOpenVideos = { showAlbumVideos = true; showAlbumAllPhotos = false; selected.clear(); search = ""; searchOpen = false },
+                    onOpenAll = { freshScreen("all"); showAlbumAllPhotos = true; showAlbumVideos = false; selected.clear(); search = ""; searchOpen = false },
+                    onOpenVideos = { freshScreen("videos"); showAlbumVideos = true; showAlbumAllPhotos = false; selected.clear(); search = ""; searchOpen = false },
                     binCount = binItems.size,
                     binVideoCount = binItems.count { it.isVideo },
-                    onOpenBin = { showBin = true; showAlbumVideos = false; showAlbumAllPhotos = false; selected.clear(); search = ""; searchOpen = false },
+                    onOpenBin = { freshScreen("deleted"); showBin = true; showAlbumVideos = false; showAlbumAllPhotos = false; selected.clear(); search = ""; searchOpen = false },
                     onRequestVideoAccess = {
                         if (Build.VERSION.SDK_INT >= 33) videoPermissionLauncher.launch(Manifest.permission.READ_MEDIA_VIDEO)
                         else permissionLauncher.launch(permissions)
@@ -1042,7 +1049,8 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     albumSort = albumSort,
                     loading = loading,
                     onSort = { albumSort = it; preferences.edit().putString("album_sort", it).apply() },
-                    onOpen = { openAlbumKey = it.key },
+                    onOpen = { freshScreen("album:${it.key}"); openAlbumKey = it.key },
+                    onOpenMemories = { viewer = it to it.first().key },
                     onCreate = { createAlbum = true },
                     onTogglePin = { album ->
                         if (album.key in pinned) pinned.remove(album.key) else pinned.add(album.key)
@@ -1072,6 +1080,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     pullMotion = motion.pull,
                     onSecretGesture = { privateInstantClose = false; privateOpen = true }
                 )
+            }
             }
             }
                 PullToRefreshDefaults.Indicator(state = pullRefreshState, isRefreshing = pullRefreshing,
@@ -2089,6 +2098,7 @@ private fun AlbumsScreen(
     loading: Boolean,
     onSort: (String) -> Unit,
     onOpen: (AlbumSummary) -> Unit,
+    onOpenMemories: (List<GalleryPhoto>) -> Unit,
     onCreate: () -> Unit,
     onTogglePin: (AlbumSummary) -> Unit,
     onRename: (AlbumSummary) -> Unit,
@@ -2100,6 +2110,15 @@ private fun AlbumsScreen(
     pullMotion: Boolean,
     onSecretGesture: () -> Unit
 ) {
+    val memories = remember(photos) {
+        val day = SimpleDateFormat("MM-dd", Locale.getDefault())
+        val year = SimpleDateFormat("yyyy", Locale.getDefault())
+        val now = Date()
+        photos.filter { photo ->
+            val date = Date(photo.dateSeconds * 1000)
+            day.format(date) == day.format(now) && year.format(date) != year.format(now)
+        }
+    }
     val listState = rememberLazyGridState()
     // Pull progress: 1 means the pull is long enough to open Private Space on release.
     val pull = remember { Animatable(0f) }
@@ -2128,26 +2147,16 @@ private fun AlbumsScreen(
             modifier = Modifier.fillMaxSize().graphicsLayer { translationY = stretch(pull.value) },
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                val today = remember { SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date()) }
-                val memories = remember(photos, today) {
-                    photos.filter { photo ->
-                        val date = Date(photo.dateSeconds * 1000)
-                        SimpleDateFormat("MM-dd", Locale.getDefault()).format(date) == today &&
-                            SimpleDateFormat("yyyy", Locale.getDefault()).format(date) != SimpleDateFormat("yyyy", Locale.getDefault()).format(Date())
-                    }
-                }
-                Surface(color = LumoraColors.Surface, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.height(124.dp).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (memories.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                Surface(onClick = { onOpenMemories(memories) }, color = LumoraColors.Surface, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.heightIn(min = 124.dp).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
                             Text("On this day", color = LumoraColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(8.dp))
-                            Text(if (memories.isEmpty()) "No memories on this day. Check out other moments."
-                                else "${memories.size} memories from previous years",
+                            Text(if (memories.size == 1) "1 memory from a previous year" else "${memories.size} memories from previous years",
                                 color = LumoraColors.TextSecondary, fontSize = 13.sp)
                         }
-                        val cover = memories.firstOrNull() ?: photos.firstOrNull()
-                        if (cover != null) AsyncImage(cover.uri, null,
+                        AsyncImage(memories.first().uri, null,
                             Modifier.size(width = 112.dp, height = 88.dp).clip(RoundedCornerShape(14.dp)), contentScale = ContentScale.Crop)
                     }
                 }
