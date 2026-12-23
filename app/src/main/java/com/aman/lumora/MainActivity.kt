@@ -112,6 +112,10 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawWithContent
 
 /** Which of Lumora's animations are on, from Settings > Motion. */
 private data class MotionSettings(val photos: Boolean = true, val screens: Boolean = true, val pull: Boolean = true)
@@ -240,6 +244,10 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     LaunchedEffect(viewer != null) { if (viewer != null) focusManager.clearFocus() }
     var privateOpen by remember { mutableStateOf(false) }
     var privateInstantClose by remember { mutableStateOf(false) }
+    val reveal = remember { PrivateReveal(PrivateSpaceSettings.pullStyle(context)) }
+    // Private Space stays drawn while it animates out, and asks to unlock once it has animated in.
+    var privateShown by remember { mutableStateOf(false) }
+    var privateReady by remember { mutableStateOf(false) }
     // Photos waiting to go into a private album. Private albums are listed only after unlock.
     var privateIncoming by remember { mutableStateOf<List<GalleryPhoto>>(emptyList()) }
     var privateIncomingFromShare by remember { mutableStateOf(false) }
@@ -921,7 +929,73 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         Triple(Tab.Albums, Icons.Rounded.PhotoAlbum, Icons.Outlined.PhotoAlbum))
     var headerHeight by remember { mutableIntStateOf(0) }
 
+    val privateMounted = privateOpen || (privateShown && !privateInstantClose)
+    SideEffect { reveal.follow = motion.pull }
+    LaunchedEffect(privateOpen, privateInstantClose) {
+        if (privateOpen) {
+            reveal.style = PrivateSpaceSettings.pullStyle(context)
+            privateShown = true
+            focusManager.clearFocus()
+            if (motion.screens) reveal.open.animateTo(1f, tween(380, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
+            else reveal.open.snapTo(1f)
+            reveal.armed = false
+            reveal.pull.snapTo(0f)
+            privateReady = true
+        } else {
+            privateReady = false
+            if (privateShown && !privateInstantClose && motion.screens) {
+                // The way out is the way in, backwards. The style may just have been changed.
+                reveal.style = PrivateSpaceSettings.pullStyle(context)
+                reveal.pull.snapTo(if (reveal.style == PrivatePullStyle.Fill && reveal.fromPull) 1f else 0f)
+                reveal.open.animateTo(0f, tween(320, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
+                privateShown = false
+                reveal.pull.animateTo(0f, tween(180))
+            } else {
+                privateShown = false
+                reveal.style = PrivateSpaceSettings.pullStyle(context)
+                reveal.open.snapTo(0f)
+                reveal.pull.snapTo(0f)
+            }
+            reveal.armed = false
+            reveal.fromPull = false
+        }
+    }
+    val pullGesture = if (privateMounted) Modifier else reveal.gesture(
+        onProgress = { progress ->
+            scope.launch { reveal.pull.snapTo(progress) }
+            val armed = progress >= 1f
+            if (armed != reveal.armed) { reveal.armed = armed; if (motion.pull) view.thresholdHaptic(armed) }
+        },
+        onEnd = { triggered ->
+            if (triggered) {
+                if (motion.pull) view.confirmHaptic()
+                reveal.fromPull = true
+                privateInstantClose = false
+                privateOpen = true
+            } else {
+                reveal.armed = false
+                scope.launch { reveal.pull.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f)) }
+            }
+        })
+    val sheetOutline = LumoraColors.Outline
+
     Scaffold(
+        // The gesture sits outside the layer that slides, so the page moving can't disturb it.
+        modifier = pullGesture.onSizeChanged { reveal.height = it.height }.graphicsLayer {
+            // Closed at once (Lumora left the screen): the page is back without waiting for a frame.
+            val stale = !privateOpen && privateInstantClose && reveal.open.value > 0f
+            val offset = if (stale) 0f else reveal.pageOffset(this)
+            translationY = offset
+            if (offset > 0.5f) {
+                clip = true
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+            }
+        }.drawWithContent {
+            drawContent()
+            // A hairline along the sliding page's rounded top, since both sides share one background.
+            if (reveal.pageOffset(this) > 0.5f) drawRoundRect(sheetOutline, size = Size(size.width, size.height + 40.dp.toPx()),
+                cornerRadius = CornerRadius(28.dp.toPx()), style = Stroke(1.dp.toPx()))
+        },
         containerColor = LumoraColors.Background,
         snackbarHost = { SnackbarHost(snackbarHost) },
         bottomBar = {
@@ -1219,8 +1293,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     onCreate = { createAlbum = true },
                     onTogglePin = ::togglePin,
                     onActions = { actionsFor = it.key },
-                    pullMotion = motion.pull,
-                    onSecretGesture = { privateInstantClose = false; privateOpen = true }
+                    reveal = reveal
                 )
             }
             }
@@ -1233,17 +1306,16 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         }
     }
 
-    // Private Space slides down over the gallery, as if pulled from the top. When Lumora leaves
-    // the screen it closes at once, so no frame of it is left to show when the app comes back.
-    AnimatedVisibility(
-        visible = privateOpen,
-        enter = if (!motion.screens) EnterTransition.None else slideInVertically(tween(360, easing = FastOutSlowInEasing)) { -it / 3 } +
-            fadeIn(tween(260)) + scaleIn(tween(360, easing = FastOutSlowInEasing), initialScale = 0.96f, transformOrigin = TransformOrigin(0.5f, 0f)),
-        exit = if (privateInstantClose || !motion.screens) ExitTransition.None
-            else slideOutVertically(tween(260, easing = FastOutLinearInEasing)) { -it / 4 } + fadeOut(tween(220))
-    ) {
+    // Private Space waits behind the page that slides away (Sheet), or grows over it from the lock
+    // tile (Fill); the two screens never fade through each other. When Lumora leaves the screen it
+    // closes at once, so no frame of it is left to show when the app comes back.
+    val pulling by remember { derivedStateOf { reveal.pull.value > 0.001f } }
+    val behindPage = reveal.style == PrivatePullStyle.Sheet
+    if (!privateMounted && pulling && behindPage && motion.pull) Box(Modifier.zIndex(-1f)) { PrivatePullBackdrop(reveal) }
+    if (privateMounted) {
         // Block touches from reaching the gallery underneath.
-        Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
+        Box(Modifier.zIndex(if (behindPage) -1f else 0f).fillMaxSize().privateMorph(reveal)
+            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
             PrivateSpaceScreen(
                 onRestoreToLumora = { privateAlbum, restoredUris ->
                     scope.launch {
@@ -1283,7 +1355,9 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 onOriginalsChanged = {
                     addToPrivateEnabled = PrivateSpaceSettings.addPhotosEnabled(context)
                     scope.launch { refresh() }
-                }
+                },
+                reveal = reveal,
+                ready = privateReady
             )
         }
     }
@@ -2192,8 +2266,7 @@ private fun AlbumsScreen(
     onCreate: () -> Unit,
     onTogglePin: (AlbumSummary) -> Unit,
     onActions: (AlbumSummary) -> Unit,
-    pullMotion: Boolean,
-    onSecretGesture: () -> Unit
+    reveal: PrivateReveal
 ) {
     val memories = remember(photos) {
         val day = SimpleDateFormat("MM-dd", Locale.getDefault())
@@ -2205,31 +2278,14 @@ private fun AlbumsScreen(
         }
     }
     val listState = rememberLazyGridState()
-    // Pull progress: 1 means the pull is long enough to open Private Space on release.
-    val pull = remember { Animatable(0f) }
-    var armed by remember { mutableStateOf(false) }
-    val view = LocalView.current
-    val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    val maxStretch = with(density) { 120.dp.toPx() }
-    // The albums follow the finger with growing resistance, so a long pull feels deliberate.
-    fun stretch(progress: Float) = if (pullMotion) maxStretch * (1f - exp(-1.1f * progress)) else 0f
-    Box(Modifier.fillMaxSize().secretPullGesture(listState,
-        onProgress = { progress ->
-            scope.launch { pull.snapTo(progress) }
-            val nowArmed = progress >= 1f
-            if (nowArmed != armed) { armed = nowArmed; if (pullMotion) view.thresholdHaptic(nowArmed) }
-        },
-        onEnd = { triggered ->
-            armed = false
-            if (triggered) {
-                if (pullMotion) view.confirmHaptic()
-                onSecretGesture()
-                scope.launch { pull.animateTo(0f, tween(320, easing = FastOutSlowInEasing)) }
-            } else scope.launch { pull.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f)) }
-        })) {
+    // The pull-down into Private Space is picked up by the page around this tab, which moves.
+    DisposableEffect(reveal, listState) {
+        reveal.listAtTop = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
+        onDispose { reveal.listAtTop = { false }; reveal.albums = null }
+    }
+    Box(Modifier.fillMaxSize().onGloballyPositioned { reveal.albums = it }) {
         LazyVerticalGrid(columns = GridCells.Fixed(2), state = listState,
-            modifier = Modifier.fillMaxSize().graphicsLayer { translationY = stretch(pull.value) },
+            modifier = Modifier.fillMaxSize().graphicsLayer { translationY = reveal.listOffset(this) },
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             if (memories.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
@@ -2293,25 +2349,12 @@ private fun AlbumsScreen(
                 Box(Modifier.animateItem()) { AlbumRow(album, album.key in pinned, onOpen, onActions) }
             }
         }
-        val showing by remember { derivedStateOf { pull.value > 0.01f } }
-        if (showing) {
-            Box(Modifier.align(Alignment.TopCenter).graphicsLayer {
-                val p = pull.value
-                translationY = stretch(p) / 2f - 28.dp.toPx()
-                alpha = (p * 4f).coerceIn(0f, 1f)
-                val s = 0.6f + 0.4f * p.coerceAtMost(1f)
-                scaleX = s; scaleY = s
-            }.size(48.dp).clip(CircleShape).background(if (armed) LumoraColors.Accent else LumoraColors.SurfaceHigh),
-                contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(progress = { pull.value.coerceAtMost(1f) }, modifier = Modifier.fillMaxSize(),
-                    strokeWidth = 2.5.dp, color = if (armed) LumoraColors.OnAccent else LumoraColors.Accent,
-                    trackColor = Color.Transparent)
-                // The lock pops open once the pull is long enough.
-                val iconScale by animateFloatAsState(if (armed) 1.15f else 1f, spring(dampingRatio = 0.45f, stiffness = 600f), label = "lockPop")
-                Icon(if (armed) Icons.Rounded.LockOpen else Icons.Rounded.Lock, null,
-                    tint = if (armed) LumoraColors.OnAccent else LumoraColors.TextMuted,
-                    modifier = Modifier.size(20.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale })
-            }
+        // Fill's tile. With pull-down motion off it is also how Sheet shows the pull.
+        val showing by remember(reveal) { derivedStateOf { reveal.pull.value > 0.01f && reveal.open.value == 0f } }
+        if (showing && (reveal.style == PrivatePullStyle.Fill || !reveal.follow)) {
+            PullLockTile(reveal, Modifier.align(Alignment.TopCenter).graphicsLayer {
+                translationY = reveal.tileCenter(this) - 36.dp.toPx()
+            })
         }
     }
 }
@@ -2347,41 +2390,6 @@ private fun View.thresholdHaptic(reached: Boolean) {
 private fun View.confirmHaptic() {
     performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY)
 }
-
-/**
- * The hidden way into Private Space. It only counts when the list is already at the very top,
- * the finger starts in the top band of the screen, and it travels a long way, mostly straight
- * down. An ordinary scroll can't meet those conditions, so it won't open by accident.
- */
-private fun Modifier.secretPullGesture(listState: LazyGridState, onProgress: (Float) -> Unit, onEnd: (triggered: Boolean) -> Unit): Modifier =
-    pointerInput(listState) {
-        val startBand = 96.dp.toPx()
-        val required = 240.dp.toPx()
-        val slop = viewConfiguration.touchSlop
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-            if (!atTop || down.position.y > startBand) return@awaitEachGesture
-            var progress = 0f
-            var straight = true
-            var pulling = false
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (event.changes.size > 1) { straight = false }
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                val dy = change.position.y - down.position.y
-                val dx = abs(change.position.x - down.position.x)
-                if (dy < -24.dp.toPx() || dx > maxOf(48.dp.toPx(), dy * 0.5f)) straight = false
-                if (straight && !pulling && dy > slop) pulling = true
-                // Once it is clearly a pull, keep the grid from scrolling or stretching underneath.
-                if (pulling && straight) change.consume()
-                val next = if (straight && pulling) ((dy - slop) / required).coerceAtLeast(0f) else 0f
-                if (next != progress) { progress = next; onProgress(progress) }
-                if (!change.pressed) break
-            }
-            onEnd(straight && pulling && progress >= 1f)
-        }
-    }
 
 @Composable
 private fun SortButton(current: String, onSort: (String) -> Unit) {
