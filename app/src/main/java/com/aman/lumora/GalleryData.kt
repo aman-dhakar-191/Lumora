@@ -113,6 +113,12 @@ data class Library(
     }
     fun renameAlbum(id: String, name: String) = copy(albums = albums.map { if (it.id == id) it.copy(name = name.trim().take(80)) else it })
     fun deleteAlbum(id: String) = copy(albums = albums.filterNot { it.id == id })
+    /** A moved item leaves every Lumora album that listed it, except the one it moved into. */
+    fun removeEverywhere(keys: Collection<String>, exceptId: String? = null): Library {
+        val gone = keys.toSet()
+        if (gone.isEmpty()) return this
+        return copy(albums = albums.map { if (it.id == exceptId) it else it.copy(items = it.items - gone) })
+    }
     fun withFolder(id: String, folder: String) = copy(albums = albums.map { if (it.id == id) it.copy(folder = folder) else it })
     fun addTo(id: String, keys: Collection<String>) =
         copy(albums = albums.map { if (it.id == id) it.copy(items = (it.items + keys).distinct()) else it })

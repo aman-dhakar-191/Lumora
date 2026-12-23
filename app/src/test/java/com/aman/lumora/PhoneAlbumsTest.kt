@@ -31,4 +31,14 @@ class PhoneAlbumsTest {
         assertEquals("Pictures/Lumora/Trips 3", PhoneAlbums.lumoraAlbumFolder("Trips") { it in taken })
         assertEquals("Pictures/Lumora/Album", PhoneAlbums.lumoraAlbumFolder(" / ") { false })
     }
+
+    @Test
+    fun movedItemsLeaveTheirOldAlbumsButNotTheNewOne() {
+        val lib = Library(albums = listOf(
+            Library.LumoraAlbum("a", "Old", 0, listOf("ms:1", "ms:2")),
+            Library.LumoraAlbum("b", "New", 0, listOf("ms:1"))
+        )).removeEverywhere(listOf("ms:1"), exceptId = "b")
+        assertEquals(listOf("ms:2"), lib.albums.first { it.id == "a" }.items)
+        assertEquals(listOf("ms:1"), lib.albums.first { it.id == "b" }.items)
+    }
 }

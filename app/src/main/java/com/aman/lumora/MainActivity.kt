@@ -675,8 +675,10 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     val hiddenRemoveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { outcome ->
         val (result, target) = pendingHiddenRemoval ?: return@rememberLauncherForActivityResult
         pendingHiddenRemoval = null
-        if (outcome.resultCode == Activity.RESULT_OK) toast(PhoneAlbums.summary(result, target, move = true))
-        else toast(PhoneAlbums.summary(result.copy(done = result.done - result.removeAfter.size,
+        if (outcome.resultCode == Activity.RESULT_OK) {
+            updateLibrary { it.removeEverywhere(result.movedAfterRemoval, target.lumoraAlbumId) }
+            toast(PhoneAlbums.summary(result, target, move = true))
+        } else toast(PhoneAlbums.summary(result.copy(done = result.done - result.removeAfter.size,
             copiedInstead = result.copiedInstead + result.removeAfter.size), target, move = true) +
             " Android kept the originals because removing them wasn't allowed.")
         scope.launch { refresh() }
@@ -710,6 +712,8 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 else result
                 toast(PhoneAlbums.summary(shown, target, move))
             }
+            // Move takes items out of the album they were in, like any phone folder; Copy keeps both.
+            if (move && result.movedKeys.isNotEmpty()) updateLibrary { it.removeEverywhere(result.movedKeys, target.lumoraAlbumId) }
             refresh()
             target.lumoraAlbumId?.let { id ->
                 val names = result.placedNames.map { it.lowercase() }.toSet()

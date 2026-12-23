@@ -46,7 +46,11 @@ object PhoneAlbums {
         /** Moved into a hidden album: originals Android has to approve removing, once copied. */
         val removeAfter: List<Uri> = emptyList(),
         /** File names now in the target folder (added or already there), so a Lumora album can list them. */
-        val placedNames: List<String> = emptyList()
+        val placedNames: List<String> = emptyList(),
+        /** Items that left their old place, so they also leave the Lumora albums that listed them there. */
+        val movedKeys: List<String> = emptyList(),
+        /** Items that leave their old place only once Android approves removing the originals. */
+        val movedAfterRemoval: List<String> = emptyList()
     )
 
     fun target(album: AlbumSummary, hiddenTreeUri: String? = null) =
@@ -106,6 +110,8 @@ object PhoneAlbums {
         val failed = mutableListOf<String>()
         val removeAfter = mutableListOf<Uri>()
         val placed = mutableListOf<String>()
+        val moved = mutableListOf<String>()
+        val movedAfterRemoval = mutableListOf<String>()
         val hiddenNames = target.hiddenTreeUri?.let { hiddenFolderNames(context, Uri.parse(it)) }
         photos.forEachIndexed { index, photo ->
             onProgress(index, photos.size)
@@ -114,26 +120,30 @@ object PhoneAlbums {
                 if (!copyIntoHidden(context, photo, Uri.parse(target.hiddenTreeUri), hiddenNames)) { failed += photo.key; return@forEachIndexed }
                 done++
                 if (move) when {
-                    canMove && isMediaStore(photo.uri) -> removeAfter += photo.uri
-                    !removeOriginal(context, photo) -> copiedInstead++
+                    canMove && isMediaStore(photo.uri) -> { removeAfter += photo.uri; movedAfterRemoval += photo.key }
+                    removeOriginal(context, photo) -> moved += photo.key
+                    else -> copiedInstead++
                 }
                 return@forEachIndexed
             }
             if (move && canMove && isMediaStore(photo.uri)) {
                 val name = moveOne(context, photo, target)
-                if (name != null) { done++; placed += name } else failed += photo.key
+                if (name != null) { done++; placed += name; moved += photo.key } else failed += photo.key
                 return@forEachIndexed
             }
             when (copyOne(context, photo, target, placed)) {
                 // A move from a place the media library doesn't manage (a hidden album, a file
                 // address) copies, then removes the original, so only one file is left.
-                Outcome.Done -> { done++; if (move && !removeOriginal(context, photo)) copiedInstead++ }
+                Outcome.Done -> {
+                    done++
+                    if (move) { if (removeOriginal(context, photo)) moved += photo.key else copiedInstead++ }
+                }
                 Outcome.NeedsAllFiles -> { needsAllFiles++; failed += photo.key }
                 Outcome.Failed -> failed += photo.key
             }
         }
         onProgress(photos.size, photos.size)
-        return Result(done, skipped, failed, needsAllFiles, copiedInstead, removeAfter, placed)
+        return Result(done, skipped, failed, needsAllFiles, copiedInstead, removeAfter, placed, moved, movedAfterRemoval)
     }
 
     /** One line for the snackbar. */
