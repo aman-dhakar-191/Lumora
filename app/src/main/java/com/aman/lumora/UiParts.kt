@@ -1,6 +1,18 @@
 package com.aman.lumora
 
 import android.content.Context
+import android.provider.Settings
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.Path
+import kotlin.math.PI
+import kotlin.math.sin
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -118,7 +130,7 @@ fun SkeletonGrid(modifier: Modifier = Modifier) {
 @Composable
 fun ActionSheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = LumoraColors.SurfaceHigh) {
-        Text(title, color = LumoraColors.TextPrimary, fontSize = 18.sp, maxLines = 1,
+        Text(title, color = LumoraColors.TextPrimary, fontSize = 18.sp, fontFamily = TitleFont, maxLines = 1,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
         content()
         Spacer(Modifier.height(16.dp))
@@ -132,5 +144,32 @@ fun SheetRow(icon: ImageVector, label: String, tint: Color = LumoraColors.TextPr
         Icon(icon, null, tint = tint)
         Spacer(Modifier.width(16.dp))
         Text(label, color = tint, fontSize = 16.sp)
+    }
+}
+
+/** Progress drawn as the thing itself filling up with water in the accent colour. */
+@Composable
+fun FillTile(fraction: Float, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    // With the phone's animations off there is no wave, and the level moves in 5% steps.
+    val still = remember { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
+    val target = fraction.coerceIn(0f, 1f).let { if (still) (it * 20).toInt() / 20f else it }
+    val level by animateFloatAsState(target, spring(dampingRatio = 1f, stiffness = 200f), label = "fillLevel")
+    val phase by rememberInfiniteTransition(label = "fillWave").animateFloat(0f, (2 * PI).toFloat(),
+        infiniteRepeatable(tween(1400, easing = LinearEasing)), label = "fillPhase")
+    val water = LumoraColors.Accent
+    Canvas(modifier.clip(RoundedCornerShape(16.dp)).background(LumoraColors.SurfaceHigh)) {
+        val wave = if (still || level < 0.05f || level > 0.95f) 0f else 4.dp.toPx()
+        val top = size.height * (1f - level)
+        val path = Path().apply {
+            moveTo(0f, size.height)
+            for (step in 0..24) {
+                val x = size.width * step / 24f
+                lineTo(x, top + wave * sin(phase + 2 * PI.toFloat() * step / 24f))
+            }
+            lineTo(size.width, size.height)
+            close()
+        }
+        drawPath(path, water)
     }
 }

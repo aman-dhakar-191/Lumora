@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.aman.lumora.LibraryStore
 import com.aman.lumora.LumoraColors
+import com.aman.lumora.TitleFont
 import com.aman.lumora.LumoraTheme
 import com.aman.lumora.NameDialog
 import com.aman.lumora.PickerNewTile
@@ -147,7 +148,7 @@ class MemoryBookShareActivity : ComponentActivity() {
                     verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { finish() }) { Icon(Icons.Rounded.Close, "Close", tint = LumoraColors.TextPrimary) }
                     Column(Modifier.weight(1f)) {
-                        Text("Add to MemoryBook", color = LumoraColors.TextPrimary, fontSize = 22.sp,
+                        Text("Add to MemoryBook", color = LumoraColors.TextPrimary, fontSize = 22.sp, fontFamily = TitleFont,
                             fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(summary, color = LumoraColors.TextSecondary, fontSize = 13.sp)
                     }
@@ -236,7 +237,7 @@ class MemoryBookShareActivity : ComponentActivity() {
             Column(Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
                 Text(album.title, color = LumoraColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(album.role.replaceFirstChar { it.uppercase() }, color = LumoraColors.TextSecondary, fontSize = 11.sp,
+                Text(album.role.replaceFirstChar { it.uppercase() }, color = LumoraColors.TextSecondary, fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }

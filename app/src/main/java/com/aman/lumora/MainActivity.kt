@@ -27,6 +27,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.material.icons.outlined.PhotoAlbum
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
@@ -130,8 +138,14 @@ private fun namesText(names: List<String>, total: Int = names.size): String {
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(15, 17, 24)
-        window.navigationBarColor = android.graphics.Color.rgb(15, 17, 24)
+        window.statusBarColor = getColor(R.color.lumora_background)
+        window.navigationBarColor = getColor(R.color.lumora_background)
+        val night = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !night
+            isAppearanceLightNavigationBars = !night
+        }
         val secureScreenshots = getSharedPreferences("lumora_settings", MODE_PRIVATE)
             .getBoolean("secure_screenshots", true)
         if (secureScreenshots) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
@@ -835,7 +849,10 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     // A screen opened afresh starts at the top; only Back and tab switches restore where you were.
     fun freshScreen(key: String) = screenStates.removeState(key)
 
-    BackHandler(enabled = !privateOpen && (selecting || openAlbumKey != null || showAlbumVideos || showAlbumAllPhotos || showBin || searchOpen || tab != Tab.Photos)) {
+    var backProgress by remember { mutableFloatStateOf(0f) }
+    PredictiveBackHandler(enabled = !privateOpen && (selecting || openAlbumKey != null || showAlbumVideos || showAlbumAllPhotos || showBin || searchOpen || tab != Tab.Photos)) { swipe ->
+        try {
+        swipe.collect { if (motion.screens) backProgress = it.progress }
         when {
             selecting -> selected.clear()
             searchOpen -> { searchOpen = false; search = "" }
@@ -847,19 +864,27 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             mediaFilter != "Home" -> mediaFilter = "Home"
             else -> goTo(Tab.Photos)
         }
+        } finally { backProgress = 0f }
     }
 
+
+    // Wide screens (tablets, unfolded phones) get a side rail in place of the bottom bar.
+    val wide = LocalConfiguration.current.screenWidthDp >= 600
+    val destinations = listOf(
+        Triple(Tab.Photos, Icons.Rounded.GridView, Icons.Outlined.GridView),
+        Triple(Tab.Albums, Icons.Rounded.PhotoAlbum, Icons.Outlined.PhotoAlbum))
+    var headerHeight by remember { mutableIntStateOf(0) }
 
     Scaffold(
         containerColor = LumoraColors.Background,
         snackbarHost = { SnackbarHost(snackbarHost) },
         bottomBar = {
-            if (tab != Tab.Settings && !selecting) {
+            if (tab != Tab.Settings && !selecting && !wide) {
                 NavigationBar(containerColor = LumoraColors.NavBar) {
-                    listOf(Tab.Photos to Icons.Rounded.GridView, Tab.Albums to Icons.Rounded.PhotoAlbum).forEach { (item, icon) ->
+                    destinations.forEach { (item, filled, outlined) ->
                         NavigationBarItem(
                             selected = tab == item, onClick = { goTo(item) },
-                            icon = { Icon(icon, contentDescription = null) }, label = { Text(item.name) },
+                            icon = { Icon(if (tab == item) filled else outlined, contentDescription = null) }, label = { Text(item.name) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = LumoraColors.OnAccent, selectedTextColor = LumoraColors.Accent,
                                 indicatorColor = LumoraColors.Accent, unselectedIconColor = LumoraColors.TextMuted,
@@ -906,9 +931,18 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             }
         }
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        Row(Modifier.fillMaxSize().padding(padding)) {
+        if (wide && tab != Tab.Settings && !selecting) NavigationRail(containerColor = LumoraColors.NavBar) {
+            destinations.forEach { (item, filled, outlined) ->
+                NavigationRailItem(selected = tab == item, onClick = { goTo(item) },
+                    icon = { Icon(if (tab == item) filled else outlined, contentDescription = null) }, label = { Text(item.name) })
+            }
+        }
+        Column(Modifier.weight(1f).fillMaxHeight()) {
             if (selecting) {
                 SelectionBar(
+                    // As tall as the header it replaces, so the grid doesn't jump under the finger.
+                    minHeight = with(LocalDensity.current) { headerHeight.toDp() },
                     count = selected.size,
                     onClear = { selected.clear() },
                     onSelectAll = {
@@ -919,6 +953,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     }
                 )
             } else {
+                Box(Modifier.onSizeChanged { headerHeight = it.height }) {
                 Header(
                     tab = tab,
                     album = openAlbum,
@@ -938,6 +973,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     sort = if (hasAccess && tab != Tab.Settings && !showBin && (tab == Tab.Photos || openAlbum != null || showAlbumVideos || showAlbumAllPhotos)) gridSort else null,
                     onSortChange = { GridSortSetting.set(context, it) }
                 )
+                }
             }
 
             if (hasAccess && partialAccess && !selecting && tab == Tab.Photos) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -959,7 +995,8 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             // Each screen is drawn from its own key, so the one leaving keeps its content while it animates out.
             Box(Modifier.fillMaxSize().pullToRefresh(isRefreshing = pullRefreshing, state = pullRefreshState,
                 enabled = hasAccess && screen != "access" && screen != "settings", onRefresh = { pullRefresh() })) {
-            AnimatedContent(targetState = screen, modifier = Modifier.fillMaxSize(),
+            AnimatedContent(targetState = screen, modifier = Modifier.fillMaxSize()
+                .graphicsLayer { val scale = 1f - 0.1f * backProgress; scaleX = scale; scaleY = scale },
                 transitionSpec = { if (motion.screens) screenTransition(initialState, targetState) else EnterTransition.None togetherWith ExitTransition.None }, label = "screen") { shown ->
             // Keeps each screen's scroll position, so Back returns to where you were.
             screenStates.SaveableStateProvider(shown) {
@@ -1132,6 +1169,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 PullToRefreshDefaults.Indicator(state = pullRefreshState, isRefreshing = pullRefreshing,
                     modifier = Modifier.align(Alignment.TopCenter))
             }
+        }
         }
     }
 
@@ -1510,9 +1548,11 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             icon = { Icon(Icons.Rounded.PhotoLibrary, null, tint = LumoraColors.Accent) },
             title = { Text("Adding to album") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(text, color = LumoraColors.TextSecondary)
-                    LinearProgressIndicator(progress = { transferFraction }, modifier = Modifier.fillMaxWidth())
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FillTile(transferFraction, Modifier.size(112.dp))
+                    Text("$text · ${(transferFraction * 100).toInt()}%", color = LumoraColors.TextSecondary,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 }
             },
             // Stops after the file in hand; what's done stays done.
@@ -1599,7 +1639,6 @@ private fun Header(
                 IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Back", tint = LumoraColors.TextPrimary) }
             } else Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                if (album == null) Text("LUMORA", color = LumoraColors.Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
                 Text(
                     when {
                         tab == Tab.Settings -> "Settings"
@@ -1610,10 +1649,10 @@ private fun Header(
                         tab == Tab.Albums -> "Albums"
                         tab == Tab.Photos && photoFilter == "All" -> "All photos"
                         tab == Tab.Photos && photoFilter == "Videos" -> "Videos"
-                        else -> "Your moments"
+                        else -> "Photos"
                     },
-                    color = LumoraColors.TextPrimary, fontSize = if (album != null) 22.sp else 26.sp,
-                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    color = LumoraColors.TextPrimary, fontSize = if (album != null) 24.sp else 32.sp, fontFamily = TitleFont,
+                    fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     when {
@@ -1662,11 +1701,11 @@ private fun Header(
 }
 
 @Composable
-private fun SelectionBar(count: Int, onClear: () -> Unit, onSelectAll: () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(LumoraColors.Surface).padding(horizontal = 8.dp, vertical = 10.dp),
+private fun SelectionBar(minHeight: androidx.compose.ui.unit.Dp, count: Int, onClear: () -> Unit, onSelectAll: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = minHeight).background(LumoraColors.Surface).padding(horizontal = 8.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onClear) { Icon(Icons.Rounded.Close, "Cancel selection", tint = LumoraColors.TextPrimary) }
-        Text("$count selected", color = LumoraColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Text("$count selected", color = LumoraColors.TextPrimary, fontSize = 18.sp, fontFamily = TitleFont, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         TextButton(onClick = onSelectAll) { Text("Select all") }
     }
 }
@@ -1768,7 +1807,7 @@ private fun AddToAlbumScreen(
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.Rounded.ArrowBack, "Back", tint = LumoraColors.TextPrimary) }
                 Column(Modifier.weight(1f)) {
-                    Text("Add $count to album", color = LumoraColors.TextPrimary, fontSize = 22.sp,
+                    Text("Add $count to album", color = LumoraColors.TextPrimary, fontSize = 22.sp, fontFamily = TitleFont,
                         fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("Pick a Lumora album or a phone album", color = LumoraColors.TextSecondary, fontSize = 13.sp)
                 }
@@ -1878,7 +1917,7 @@ private fun PickerAlbumTile(album: AlbumSummary, pinned: Boolean = false, onClic
                 append(album.photos.size.let { "$it item${if (it == 1) "" else "s"}" })
                 if (album.kind == AlbumSummary.Kind.LumoraOnly) append(" · hidden")
                 if (album.kind == AlbumSummary.Kind.Device && pinned) append(" · phone")
-            }, color = LumoraColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }, color = LumoraColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1894,7 +1933,7 @@ internal fun PickerNewTile(label: String, subtitle: String, icon: ImageVector, o
         }
         Column(Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
             Text(label, color = LumoraColors.Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, color = LumoraColors.TextSecondary, fontSize = 11.sp)
+            Text(subtitle, color = LumoraColors.TextSecondary, fontSize = 12.sp)
         }
     }
 }
@@ -1907,10 +1946,12 @@ private fun HomeShortcutCard(
     title: String, countText: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
     cover: Uri?, actionLabel: String?, onClick: () -> Unit
 ) {
-    Surface(color = LumoraColors.Surface, shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 104.dp).clickable(onClick = onClick)) {
+    val press = remember { MutableInteractionSource() }
+    Surface(color = LumoraColors.Surface, shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.pressShrink(press).fillMaxWidth().heightIn(min = 104.dp)
+            .clickable(interactionSource = press, indication = LocalIndication.current, onClick = onClick)) {
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(76.dp).clip(RoundedCornerShape(14.dp)).background(LumoraColors.SurfaceHigh),
+            Box(Modifier.size(76.dp).clip(RoundedCornerShape(12.dp)).background(LumoraColors.SurfaceHigh),
                 contentAlignment = Alignment.Center) {
                 if (cover != null) AsyncImage(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 else Icon(icon, null, tint = LumoraColors.TextMuted, modifier = Modifier.size(30.dp))
@@ -1930,8 +1971,9 @@ private fun HomeShortcutCard(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeAlbumCard(album: AlbumSummary, onOpen: () -> Unit, onTogglePin: () -> Unit, onActions: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(LumoraColors.Surface)
-        .combinedClickable(onClick = onOpen, onLongClick = onActions)) {
+    val press = remember { MutableInteractionSource() }
+    Column(Modifier.pressShrink(press).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
+        .combinedClickable(interactionSource = press, indication = LocalIndication.current, onClick = onOpen, onLongClick = onActions)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1.08f).background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
             val cover = album.cover
             if (cover != null) AsyncImage(cover.uri, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -1943,7 +1985,7 @@ private fun HomeAlbumCard(album: AlbumSummary, onOpen: () -> Unit, onTogglePin: 
         }
         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(album.name, color = LumoraColors.TextPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(mediaCountText(album.photos), color = LumoraColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(mediaCountText(album.photos), color = LumoraColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -2007,8 +2049,9 @@ private fun LazyGridScope.photoTiles(
     items(items, key = { it.key }, contentType = { "photo" }) { photo ->
         val isSelected = photo.key in selected
         // Long press is handled by the grid (press and slide to select more); screen readers still get it here.
-        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp))
-            .clickable(role = Role.Image) { onOpen(photo) }
+        val press = remember { MutableInteractionSource() }
+        Box(Modifier.animateItem().pressShrink(press).fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(4.dp))
+            .clickable(interactionSource = press, indication = LocalIndication.current, role = Role.Image) { onOpen(photo) }
             .semantics {
                 contentDescription = photo.name; this.selected = isSelected
                 onLongClick(if (isSelected) "Unselect" else "Select") { onLongPress(photo); true }
@@ -2016,13 +2059,13 @@ private fun LazyGridScope.photoTiles(
             // Selection eases the tile in rather than snapping.
             val inset by animateDpAsState(if (isSelected) 8.dp else 0.dp, spring(stiffness = Spring.StiffnessMediumLow), label = "tileInset")
             AsyncImage(photo.uri, null, Modifier.fillMaxSize().padding(inset)
-                .clip(RoundedCornerShape(6.dp + inset / 2)), contentScale = ContentScale.Crop,
+                .clip(RoundedCornerShape(4.dp + inset / 2)), contentScale = ContentScale.Crop,
                 onSuccess = { state -> locator?.rememberThumbnail(photo.key, state.result.memoryCacheKey) })
             if (photo.isVideo) {
                 VideoDurationBadge(rememberVideoDuration(photo), Modifier.align(Alignment.BottomEnd).padding(6.dp))
             }
             cornerLabel?.invoke(photo)?.let { label ->
-                Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium,
                     modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(8.dp))
                         .background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 6.dp, vertical = 2.dp))
             }
@@ -2064,7 +2107,7 @@ private fun RecentlyDeletedScreen(
                 }
             }
             if (waitingCount > 0) {
-                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(14.dp)).background(LumoraColors.Surface)
+                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(12.dp)).background(LumoraColors.Surface)
                     .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("${itemsText(waitingCount)} are past ${dayText(keepDays)}. Android needs your OK to delete them.",
                         color = LumoraColors.TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
@@ -2143,22 +2186,22 @@ private fun AlbumsScreen(
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             if (memories.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                Surface(onClick = { onOpenMemories(memories) }, color = LumoraColors.Surface, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Surface(onClick = { onOpenMemories(memories) }, color = LumoraColors.Surface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.heightIn(min = 124.dp).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
-                            Text("On this day", color = LumoraColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                            Text("On this day", color = LumoraColors.TextPrimary, fontSize = 17.sp, fontFamily = TitleFont, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(8.dp))
                             Text(if (memories.size == 1) "1 memory from a previous year" else "${memories.size} memories from previous years",
                                 color = LumoraColors.TextSecondary, fontSize = 13.sp)
                         }
                         AsyncImage(memories.first().uri, null,
-                            Modifier.size(width = 112.dp, height = 88.dp).clip(RoundedCornerShape(14.dp)), contentScale = ContentScale.Crop)
+                            Modifier.size(width = 112.dp, height = 88.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop)
                     }
                 }
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Pinned", color = LumoraColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Pinned", color = LumoraColors.TextPrimary, fontSize = 20.sp, fontFamily = TitleFont, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
                     Text("${pinnedAlbums.size + 3}", color = LumoraColors.TextSecondary, fontSize = 12.sp)
                 }
@@ -2189,7 +2232,7 @@ private fun AlbumsScreen(
                 }
             }
             items(lumoraAlbums, key = { it.key }) { album ->
-                AlbumRow(album, album.key in pinned, onOpen, onActions)
+                Box(Modifier.animateItem()) { AlbumRow(album, album.key in pinned, onOpen, onActions) }
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 SectionLabel("On this device", Modifier.padding(top = 8.dp)) { SortButton(albumSort, onSort) }
@@ -2198,7 +2241,7 @@ private fun AlbumsScreen(
                 EmptyState(loading, "No albums found", Modifier.height(220.dp))
             }
             items(deviceAlbums, key = { it.key }) { album ->
-                AlbumRow(album, album.key in pinned, onOpen, onActions)
+                Box(Modifier.animateItem()) { AlbumRow(album, album.key in pinned, onOpen, onActions) }
             }
         }
         val showing by remember { derivedStateOf { pull.value > 0.01f } }
@@ -2232,16 +2275,15 @@ private fun screenDepth(screen: String) = when {
 
 /** Going deeper slides in from the right, going back slides in from the left, switching tabs cross-fades. */
 private fun screenTransition(from: String, to: String): ContentTransform {
-    val slide = tween<IntOffset>(300, easing = FastOutSlowInEasing)
+    // Opening a screen slides in a quarter width and fades; Back reverses it; tabs only fade.
+    val slide = tween<IntOffset>(350, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f))
     val forward = screenDepth(to) > screenDepth(from)
     val back = screenDepth(to) < screenDepth(from)
     return when {
-        forward -> (slideInHorizontally(slide) { it / 4 } + fadeIn(tween(220, delayMillis = 40))) togetherWith
-            (slideOutHorizontally(slide) { -it / 12 } + fadeOut(tween(140)))
-        back -> (slideInHorizontally(slide) { -it / 12 } + fadeIn(tween(220, delayMillis = 40))) togetherWith
-            (slideOutHorizontally(slide) { it / 4 } + fadeOut(tween(140)))
-        else -> (fadeIn(tween(220, delayMillis = 60)) + scaleIn(tween(260, delayMillis = 60), initialScale = 0.98f)) togetherWith
-            fadeOut(tween(110))
+        forward -> (slideInHorizontally(slide) { it / 4 } + fadeIn(tween(250))) togetherWith fadeOut(tween(150))
+        back -> (slideInHorizontally(slide) { -it / 4 } + fadeIn(tween(250))) togetherWith
+            (slideOutHorizontally(slide) { it / 4 } + fadeOut(tween(150)))
+        else -> fadeIn(tween(250, delayMillis = 100)) togetherWith fadeOut(tween(100))
     }
 }
 
@@ -2316,10 +2358,12 @@ private fun AlbumRow(
     onOpen: (AlbumSummary) -> Unit,
     onActions: (AlbumSummary) -> Unit
 ) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(LumoraColors.Surface)
-        .combinedClickable(onClick = { onOpen(album) }, onLongClick = { onActions(album) })) {
+    val press = remember { MutableInteractionSource() }
+    Column(Modifier.pressShrink(press).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
+        .combinedClickable(interactionSource = press, indication = LocalIndication.current,
+            onClick = { onOpen(album) }, onLongClick = { onActions(album) })) {
         Box(Modifier.fillMaxWidth().aspectRatio(1.15f)
-            .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+            .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
             .background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
             val cover = album.cover
             if (cover != null) AsyncImage(cover.uri, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -2342,7 +2386,7 @@ private fun AlbumRow(
             Text(buildString {
                 append(mediaCountText(album.photos))
                 if (album.kind == AlbumSummary.Kind.LumoraOnly) append(" · hidden")
-            }, color = LumoraColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }, color = LumoraColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -2369,52 +2413,22 @@ private fun SettingsScreen(
     onUnhideAll: () -> Unit,
     onRepair: () -> Unit
 ) {
-    var showAlbumPicker by remember { mutableStateOf(false) }
+    var sheet by remember { mutableStateOf<String?>(null) }
     val selectedAlbum = albums.firstOrNull { it.key.removePrefix("device:") == homeAlbumId }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { SectionLabel("Photos tab shows") }
-        item { SettingsChoice("All photos", "Every photo on this phone", homeAlbumMode == "all") { onModeChange("all") } }
-        item { SettingsChoice("Camera only", "Photos from the Camera album", homeAlbumMode == "camera") { onModeChange("camera") } }
-        item { SettingsChoice("One album", "Pick an album below", homeAlbumMode == "album") { onModeChange("album") } }
-        if (homeAlbumMode == "album") {
-            item {
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
-                        .clickable { showAlbumPicker = !showAlbumPicker }
-                        .padding(horizontal = 14.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(selectedAlbum?.name ?: "No album selected", color = LumoraColors.TextPrimary,
-                            fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Text(selectedAlbum?.let { "${it.photos.size} photos selected" } ?: "Choose the album shown in Photos",
-                            color = LumoraColors.TextSecondary, fontSize = 12.sp)
-                    }
-                    Text(if (showAlbumPicker) "Hide" else "Change", color = LumoraColors.Accent,
-                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.width(8.dp))
-                    Icon(if (showAlbumPicker) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = if (showAlbumPicker) "Hide albums" else "Show albums",
-                        tint = LumoraColors.TextSecondary)
-                }
-            }
-            if (showAlbumPicker) {
-                items(albums.filter { it.kind == AlbumSummary.Kind.Device }, key = { it.key }) { album ->
-                    val id = album.key.removePrefix("device:")
-                    SettingsChoice(album.name, "${album.photos.size} photos", homeAlbumId == id, inset = true) {
-                        onAlbumChange(id)
-                        showAlbumPicker = false
-                    }
-                }
-            }
-        }
-        item { SectionLabel("Photo viewer", Modifier.padding(top = 12.dp)) }
-        item { SectionLabel("Swipe vertically to close", Modifier.padding(top = 2.dp)) }
-        item { SettingsChoice("Swipe down", "Drag the photo downward to close", photoDismissDirection == "down") { onPhotoDismissDirectionChange("down") } }
-        item { SettingsChoice("Swipe up", "Drag the photo upward to close", photoDismissDirection == "up") { onPhotoDismissDirectionChange("up") } }
-        item { SettingsChoice("Swipe either way", "Drag up or down to close", photoDismissDirection == "both") { onPhotoDismissDirectionChange("both") } }
-        item { SettingsChoice("Disabled", "Vertical dragging won't close the photo", photoDismissDirection == "off") { onPhotoDismissDirectionChange("off") } }
+    val swipeChoices = listOf(Triple("down", "Swipe down", "Drag the photo downward to close"),
+        Triple("up", "Swipe up", "Drag the photo upward to close"),
+        Triple("both", "Swipe either way", "Drag up or down to close"),
+        Triple("off", "Off", "Vertical dragging won't close the photo"))
+    val homeChoices = listOf(Triple("all", "All photos", "Every photo on this phone"),
+        Triple("camera", "Camera only", "Photos from the Camera album"),
+        Triple("album", "One album", "Pick the album"))
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item { SectionLabel("Photos tab") }
+        item { SettingsValue("Shows", homeChoices.firstOrNull { it.first == homeAlbumMode }?.second ?: "All photos") { sheet = "home" } }
+        if (homeAlbumMode == "album") item { SettingsValue("Album", selectedAlbum?.name ?: "None chosen") { sheet = "album" } }
+        item { SectionLabel("Photo viewer", Modifier.padding(top = 8.dp)) }
+        item { SettingsValue("Swipe to close", swipeChoices.firstOrNull { it.first == photoDismissDirection }?.second ?: "Swipe down") { sheet = "swipe" } }
         item { SectionLabel("Motion", Modifier.padding(top = 12.dp)) }
         item {
             SettingsSwitch("Photo open and close animation", "Photos grow out of their thumbnail and shrink back into it.",
@@ -2439,20 +2453,7 @@ private fun SettingsScreen(
             }
         }
         item { SectionLabel("Recently deleted", Modifier.padding(top = 12.dp)) }
-        item {
-            Text("How long deleted photos and videos stay in Recently deleted before they're deleted for good.",
-                color = LumoraColors.TextSecondary, fontSize = 13.sp)
-        }
-        BinRules.KEEP_CHOICES.forEach { days ->
-            item(key = "keep-$days") {
-                SettingsChoice(dayText(days), when (days) {
-                    1 -> "Deleted for good the next day"
-                    7 -> "One week"
-                    15 -> "About two weeks"
-                    else -> "The longest Android allows"
-                }, binKeepDays == days) { onBinKeepDaysChange(days) }
-            }
-        }
+        item { SettingsValue("Keep deleted items for", dayText(binKeepDays)) { sheet = "keep" } }
         item {
             Text("Lumora clears older items when you open it. Without All files access, Android asks you first. Android empties its own bin after 30 days whatever this says.",
                 color = LumoraColors.TextMuted, fontSize = 12.sp)
@@ -2512,6 +2513,45 @@ private fun SettingsScreen(
             }
         }
     }
+    sheet?.let { open ->
+        fun done() { sheet = null }
+        ActionSheet(when (open) { "home" -> "Photos tab shows"; "album" -> "Album"; "swipe" -> "Swipe to close"; else -> "Keep deleted items for" }, ::done) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                when (open) {
+                    "home" -> homeChoices.forEach { (value, title, detail) ->
+                        SettingsChoice(title, detail, homeAlbumMode == value) { onModeChange(value); if (value == "album") sheet = "album" else done() }
+                    }
+                    "album" -> albums.filter { it.kind == AlbumSummary.Kind.Device }.forEach { album ->
+                        val id = album.key.removePrefix("device:")
+                        SettingsChoice(album.name, "${album.photos.size} photos", homeAlbumId == id) { onAlbumChange(id); done() }
+                    }
+                    "swipe" -> swipeChoices.forEach { (value, title, detail) ->
+                        SettingsChoice(title, detail, photoDismissDirection == value) { onPhotoDismissDirectionChange(value); done() }
+                    }
+                    else -> BinRules.KEEP_CHOICES.forEach { days ->
+                        SettingsChoice(dayText(days), when (days) {
+                            1 -> "Deleted for good the next day"
+                            7 -> "One week"
+                            15 -> "About two weeks"
+                            else -> "The longest Android allows"
+                        }, binKeepDays == days) { onBinKeepDaysChange(days); done() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A setting shown with its current value; tapping it opens the choices. */
+@Composable
+private fun SettingsValue(title: String, value: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
+        .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = LumoraColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(12.dp))
+        Text(value, color = LumoraColors.TextSecondary, fontSize = 14.sp)
+    }
 }
 
 @Composable
@@ -2550,7 +2590,7 @@ private fun PermissionPrompt(blocked: Boolean, onGrant: () -> Unit) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(Icons.Rounded.PhotoLibrary, null, tint = LumoraColors.Accent, modifier = Modifier.size(64.dp))
             Spacer(Modifier.height(18.dp))
-            Text("Your gallery, reimagined", color = LumoraColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            Text("Your gallery, reimagined", color = LumoraColors.TextPrimary, fontSize = 22.sp, fontFamily = TitleFont, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             Text(if (blocked) "To show your photos, allow Photos and videos for Lumora in Settings. They never leave this phone."
                 else "Allow photo access so Lumora can show your photos. They never leave this phone.", color = LumoraColors.TextSecondary,

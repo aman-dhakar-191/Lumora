@@ -91,7 +91,7 @@ fun <T> CoverPickerScreen(
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.Rounded.ArrowBack, "Back", tint = LumoraColors.TextPrimary) }
                 Column(Modifier.weight(1f)) {
-                    Text("Choose cover", color = LumoraColors.TextPrimary, fontSize = 22.sp,
+                    Text("Choose cover", color = LumoraColors.TextPrimary, fontSize = 22.sp, fontFamily = TitleFont,
                         fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(albumName, color = LumoraColors.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -109,8 +109,8 @@ fun <T> CoverPickerScreen(
                 verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(3.dp)) {
                 items(items, key = keyOf) { item ->
                     val isCurrent = keyOf(item) == currentKey
-                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp))
-                        .then(if (isCurrent) Modifier.border(3.dp, LumoraColors.Accent, RoundedCornerShape(5.dp)) else Modifier)
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(4.dp))
+                        .then(if (isCurrent) Modifier.border(3.dp, LumoraColors.Accent, RoundedCornerShape(4.dp)) else Modifier)
                         .clickable { onPick(item) }
                         .semantics { contentDescription = (if (isCurrent) "Current cover: " else "Use as cover: ") + nameOf(item) }) {
                         tile(item)
