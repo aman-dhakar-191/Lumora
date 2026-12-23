@@ -585,9 +585,11 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     val selecting = selected.isNotEmpty()
     val selectionScope = SelectionScope(lumoraAlbumId = openAlbum?.takeIf { it.kind == AlbumSummary.Kind.Lumora }?.key?.removePrefix("lumora:"))
 
+    // Albums grow out of their card and shrink back into it, when screen transitions are on.
+    val albumZoom = rememberAlbumZoom(motion.screens)
     fun toggle(photo: GalleryPhoto) { if (photo.key in selected) selected.remove(photo.key) else selected.add(photo.key) }
     fun openPhoto(list: List<GalleryPhoto>, photo: GalleryPhoto) { if (selecting) toggle(photo) else viewer = list to photo.key }
-    fun goTo(next: Tab) { selected.clear(); openAlbumKey = null; showAlbumVideos = false; showAlbumAllPhotos = false; showBin = false; search = ""; searchOpen = false; if (tab != Tab.Settings) lastTab = tab; tab = next; mediaFilter = "Home" }
+    fun goTo(next: Tab) { albumZoom.forget(); selected.clear(); openAlbumKey = null; showAlbumVideos = false; showAlbumAllPhotos = false; showBin = false; search = ""; searchOpen = false; if (tab != Tab.Settings) lastTab = tab; tab = next; mediaFilter = "Home" }
 
     // ---- Recently deleted ---------------------------------------------------------------------
     fun finishBin(action: BinAction) {
@@ -856,10 +858,10 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         when {
             selecting -> selected.clear()
             searchOpen -> { searchOpen = false; search = "" }
-            showBin -> showBin = false
-            openAlbumKey != null -> openAlbumKey = null
-            showAlbumVideos -> showAlbumVideos = false
-            showAlbumAllPhotos -> showAlbumAllPhotos = false
+            showBin -> albumZoom.close { showBin = false }
+            openAlbumKey != null -> albumZoom.close { openAlbumKey = null }
+            showAlbumVideos -> albumZoom.close { showAlbumVideos = false }
+            showAlbumAllPhotos -> albumZoom.close { showAlbumAllPhotos = false }
             tab == Tab.Settings -> tab = lastTab
             mediaFilter != "Home" -> mediaFilter = "Home"
             else -> goTo(Tab.Photos)
@@ -867,6 +869,11 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         } finally { backProgress = 0f }
     }
 
+
+    fun openTab(item: Tab) {
+        val inAlbum = tab == Tab.Albums && (openAlbumKey != null || showBin || showAlbumVideos || showAlbumAllPhotos)
+        if (item == Tab.Albums && inAlbum) albumZoom.closeSoon { goTo(item) } else goTo(item)
+    }
 
     // Wide screens (tablets, unfolded phones) get a side rail in place of the bottom bar.
     val wide = LocalConfiguration.current.screenWidthDp >= 600
@@ -883,7 +890,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 NavigationBar(containerColor = LumoraColors.NavBar) {
                     destinations.forEach { (item, filled, outlined) ->
                         NavigationBarItem(
-                            selected = tab == item, onClick = { goTo(item) },
+                            selected = tab == item, onClick = { openTab(item) },
                             icon = { Icon(if (tab == item) filled else outlined, contentDescription = null) }, label = { Text(item.name) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = LumoraColors.OnAccent, selectedTextColor = LumoraColors.Accent,
@@ -934,11 +941,12 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         Row(Modifier.fillMaxSize().padding(padding)) {
         if (wide && tab != Tab.Settings && !selecting) NavigationRail(containerColor = LumoraColors.NavBar) {
             destinations.forEach { (item, filled, outlined) ->
-                NavigationRailItem(selected = tab == item, onClick = { goTo(item) },
+                NavigationRailItem(selected = tab == item, onClick = { openTab(item) },
                     icon = { Icon(if (tab == item) filled else outlined, contentDescription = null) }, label = { Text(item.name) })
             }
         }
-        Column(Modifier.weight(1f).fillMaxHeight()) {
+        AlbumZoomHost(albumZoom, Modifier.weight(1f).fillMaxHeight()) {
+        Column(Modifier.fillMaxSize()) {
             if (selecting) {
                 SelectionBar(
                     // As tall as the header it replaces, so the grid doesn't jump under the finger.
@@ -966,7 +974,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     canSearch = hasAccess && tab != Tab.Settings && (tab == Tab.Photos || openAlbum != null || showAlbumVideos || showAlbumAllPhotos),
                     onSearchToggle = { searchOpen = !searchOpen; if (!searchOpen) search = "" },
                     onSearchChange = { search = it },
-                    onBack = { if (showBin) showBin = false else if (showAlbumVideos) showAlbumVideos = false else if (showAlbumAllPhotos) showAlbumAllPhotos = false else if (mediaFilter != "Home") mediaFilter = "Home" else openAlbumKey = null; search = ""; searchOpen = false },
+                    onBack = { albumZoom.closeSoon { if (showBin) showBin = false else if (showAlbumVideos) showAlbumVideos = false else if (showAlbumAllPhotos) showAlbumAllPhotos = false else if (mediaFilter != "Home") mediaFilter = "Home" else openAlbumKey = null; search = ""; searchOpen = false } },
                     onSettings = { goTo(Tab.Settings) },
                     onCloseSettings = { tab = lastTab },
                     onAlbumActions = { actionsFor = openAlbum?.key },
@@ -997,7 +1005,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 enabled = hasAccess && screen != "access" && screen != "settings", onRefresh = { pullRefresh() })) {
             AnimatedContent(targetState = screen, modifier = Modifier.fillMaxSize()
                 .graphicsLayer { val scale = 1f - 0.1f * backProgress; scaleX = scale; scaleY = scale },
-                transitionSpec = { if (motion.screens) screenTransition(initialState, targetState) else EnterTransition.None togetherWith ExitTransition.None }, label = "screen") { shown ->
+                transitionSpec = { if (motion.screens && !albumZoom.active) screenTransition(initialState, targetState) else EnterTransition.None togetherWith ExitTransition.None }, label = "screen") { shown ->
             // Keeps each screen's scroll position, so Back returns to where you were.
             screenStates.SaveableStateProvider(shown) {
             when {
@@ -1169,6 +1177,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 PullToRefreshDefaults.Indicator(state = pullRefreshState, isRefreshing = pullRefreshing,
                     modifier = Modifier.align(Alignment.TopCenter))
             }
+        }
         }
         }
     }
@@ -1944,12 +1953,15 @@ internal fun PickerNewTile(label: String, subtitle: String, icon: ImageVector, o
 @Composable
 private fun HomeShortcutCard(
     title: String, countText: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
-    cover: Uri?, actionLabel: String?, onClick: () -> Unit
+    cover: Uri?, actionLabel: String?, onClick: () -> Unit, zoomId: String? = null
 ) {
     val press = remember { MutableInteractionSource() }
+    val zoom = LocalAlbumZoom.current
     Surface(color = LumoraColors.Surface, shape = RoundedCornerShape(16.dp),
         modifier = Modifier.pressShrink(press).fillMaxWidth().heightIn(min = 104.dp)
-            .clickable(interactionSource = press, indication = LocalIndication.current, onClick = onClick)) {
+            .then(if (zoomId != null) Modifier.albumZoomOrigin(zoomId) else Modifier)
+            .clickable(interactionSource = press, indication = LocalIndication.current,
+                onClick = { if (zoomId != null) zoom.openFrom(zoomId, onClick) else onClick() })) {
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(76.dp).clip(RoundedCornerShape(12.dp)).background(LumoraColors.SurfaceHigh),
                 contentAlignment = Alignment.Center) {
@@ -1972,9 +1984,12 @@ private fun HomeShortcutCard(
 @Composable
 private fun HomeAlbumCard(album: AlbumSummary, onOpen: () -> Unit, onTogglePin: () -> Unit, onActions: () -> Unit) {
     val press = remember { MutableInteractionSource() }
+    val zoom = LocalAlbumZoom.current
+    val zoomId = "pinned:${album.key}"
     Column(Modifier.pressShrink(press).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
-        .combinedClickable(interactionSource = press, indication = LocalIndication.current, onClick = onOpen, onLongClick = onActions)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1.08f).background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
+        .combinedClickable(interactionSource = press, indication = LocalIndication.current,
+            onClick = { zoom.openFrom(zoomId, onOpen) }, onLongClick = onActions)) {
+        Box(Modifier.albumZoomOrigin(zoomId).fillMaxWidth().aspectRatio(1.08f).background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
             val cover = album.cover
             if (cover != null) AsyncImage(cover.uri, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             else Icon(Icons.Rounded.PhotoAlbum, null, tint = LumoraColors.TextMuted, modifier = Modifier.size(36.dp))
@@ -2206,14 +2221,15 @@ private fun AlbumsScreen(
                     Text("${pinnedAlbums.size + 3}", color = LumoraColors.TextSecondary, fontSize = 12.sp)
                 }
             }
-            item { HomeShortcutCard("All photos", mediaCountText(photos), Icons.Rounded.PhotoLibrary, photos.firstOrNull()?.uri, null, onOpenAll) }
+            item { HomeShortcutCard("All photos", mediaCountText(photos), Icons.Rounded.PhotoLibrary, photos.firstOrNull()?.uri, null, onOpenAll, zoomId = "shortcut:all") }
             item {
                 val videos = remember(photos) { photos.filter { it.isVideo } }
                 HomeShortcutCard("Videos", mediaCountText(0, videos.size), Icons.Rounded.Videocam, videos.firstOrNull()?.uri,
-                    if (videoAccess) null else "Allow access", if (videoAccess) onOpenVideos else onRequestVideoAccess)
+                    if (videoAccess) null else "Allow access", if (videoAccess) onOpenVideos else onRequestVideoAccess,
+                    zoomId = if (videoAccess) "shortcut:videos" else null)
             }
             // No cover picture: deleted photos shouldn't greet you on the Albums tab.
-            item { HomeShortcutCard("Recently deleted", mediaCountText(binCount - binVideoCount, binVideoCount), Icons.Rounded.DeleteOutline, null, null, onOpenBin) }
+            item { HomeShortcutCard("Recently deleted", mediaCountText(binCount - binVideoCount, binVideoCount), Icons.Rounded.DeleteOutline, null, null, onOpenBin, zoomId = "shortcut:deleted") }
             items(pinnedAlbums, key = { "album-shortcut:${it.key}" }) { album ->
                 HomeAlbumCard(album, onOpen = { onOpen(album) }, onTogglePin = { onTogglePin(album) }, onActions = { onActions(album) })
             }
@@ -2359,10 +2375,12 @@ private fun AlbumRow(
     onActions: (AlbumSummary) -> Unit
 ) {
     val press = remember { MutableInteractionSource() }
+    val zoom = LocalAlbumZoom.current
+    val zoomId = "row:${album.key}"
     Column(Modifier.pressShrink(press).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
         .combinedClickable(interactionSource = press, indication = LocalIndication.current,
-            onClick = { onOpen(album) }, onLongClick = { onActions(album) })) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1.15f)
+            onClick = { zoom.openFrom(zoomId) { onOpen(album) } }, onLongClick = { onActions(album) })) {
+        Box(Modifier.albumZoomOrigin(zoomId).fillMaxWidth().aspectRatio(1.15f)
             .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
             .background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
             val cover = album.cover
@@ -2435,7 +2453,7 @@ private fun SettingsScreen(
                 motion.photos) { onMotionChange(motion.copy(photos = it)) }
         }
         item {
-            SettingsSwitch("Screen transitions", "Screens slide and fade as you move around Lumora.",
+            SettingsSwitch("Screen transitions", "Albums grow out of their card, and screens slide and fade as you move around Lumora.",
                 motion.screens) { onMotionChange(motion.copy(screens = it)) }
         }
         item {
