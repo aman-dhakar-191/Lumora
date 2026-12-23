@@ -1865,7 +1865,6 @@ private fun SelectionActions(
     onAddToAlbum: () -> Unit,
     onRemoveFromAlbum: () -> Unit
 ) {
-    var more by remember { mutableStateOf(false) }
     Surface(color = LumoraColors.NavBar) {
         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 4.dp, vertical = 6.dp)) {
             if (inBin) {
@@ -1876,14 +1875,7 @@ private fun SelectionActions(
                 BarAction(Icons.Rounded.LibraryAdd, "Add to album", onClick = onAddToAlbum)
                 if (onMoveToPrivate != null) BarAction(Icons.Rounded.EnhancedEncryption, "Private", onClick = onMoveToPrivate)
                 BarAction(Icons.Rounded.DeleteOutline, "Delete", LumoraColors.Danger, onClick = onDelete)
-                if (inLumoraAlbum) {
-                    BarAction(Icons.Rounded.MoreVert, "More") { more = true }
-                    DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
-                        DropdownMenuItem(text = { Text("Remove from album") },
-                            leadingIcon = { Icon(Icons.Rounded.RemoveCircleOutline, null) },
-                            onClick = { more = false; onRemoveFromAlbum() })
-                    }
-                }
+                if (inLumoraAlbum) BarAction(Icons.Rounded.RemoveCircleOutline, "Remove from album", onClick = onRemoveFromAlbum)
             }
         }
     }
@@ -1966,10 +1958,8 @@ private fun AddToAlbumScreen(
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Copy or move:", color = LumoraColors.TextSecondary, fontSize = 13.sp)
-                    FilterChip(selected = !move, onClick = { onMoveChange(false) }, label = { Text("Copy") },
-                        leadingIcon = if (!move) ({ Icon(Icons.Rounded.Check, null, Modifier.size(16.dp)) }) else null)
-                    FilterChip(selected = move, onClick = { onMoveChange(true) }, label = { Text("Move") },
-                        leadingIcon = if (move) ({ Icon(Icons.Rounded.Check, null, Modifier.size(16.dp)) }) else null)
+                    PillChip("Copy", selected = !move, leading = if (!move) Icons.Rounded.Check else null) { onMoveChange(false) }
+                    PillChip("Move", selected = move, leading = if (move) Icons.Rounded.Check else null) { onMoveChange(true) }
                 }
             }
             LazyVerticalGrid(
@@ -2177,7 +2167,7 @@ private fun PhotoGrid(
     }
 }
 
-private fun LazyGridScope.photoTiles(
+internal fun LazyGridScope.photoTiles(
     items: List<GalleryPhoto>,
     selected: List<String>,
     onOpen: (GalleryPhoto) -> Unit,

@@ -176,6 +176,17 @@ fun SearchTopBar(value: String, onValueChange: (String) -> Unit, placeholder: St
     }
 }
 
+/** A filter or choice chip, fully round like every button. */
+@Composable
+fun PillChip(label: String, selected: Boolean, leading: ImageVector? = null, onClick: () -> Unit) {
+    FilterChip(selected = selected, onClick = onClick, label = { Text(label, maxLines = 1) },
+        leadingIcon = leading?.let { icon -> { Icon(icon, null, Modifier.size(16.dp)) } },
+        shape = CircleShape, border = null,
+        colors = FilterChipDefaults.filterChipColors(containerColor = LumoraColors.SurfaceHigh, labelColor = LumoraColors.TextPrimary,
+            selectedContainerColor = LumoraColors.Accent, selectedLabelColor = LumoraColors.OnAccent,
+            selectedLeadingIconColor = LumoraColors.OnAccent))
+}
+
 /** One choice of several in a bottom sheet, ticked when it is the current one. */
 @Composable
 fun SheetChoice(label: String, selected: Boolean, onClick: () -> Unit) {
