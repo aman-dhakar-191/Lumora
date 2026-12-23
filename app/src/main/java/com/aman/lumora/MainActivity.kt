@@ -188,7 +188,9 @@ private data class BinAction(
     val picked: List<GalleryPhoto> = emptyList(),
     val hiddenBin: List<RecentlyDeleted.Item> = emptyList(),
     /** Phone items Lumora already changed itself, while the rest wait on Android's prompt. */
-    val changed: List<Uri> = emptyList()
+    val changed: List<Uri> = emptyList(),
+    /** Deleting duplicates: each copy's key to the key of the copy that stays. */
+    val standIns: Map<String, String> = emptyMap()
 ) {
     enum class Kind { Trash, Restore, DeleteForever, Purge }
     val total: Int get() = media.size + hiddenPhotos.size + picked.size + hiddenBin.size
@@ -274,6 +276,8 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     var pendingBin by remember { mutableStateOf<BinAction?>(null) }
     var confirmBin by remember { mutableStateOf<BinAction?>(null) }
     var binViewerKey by remember { mutableStateOf<String?>(null) }
+    var showDuplicates by remember { mutableStateOf(false) }
+    val duplicateScan = remember { DuplicateScan() }
 
     val settings = remember { context.getSharedPreferences("lumora_settings", android.content.Context.MODE_PRIVATE) }
     var homeAlbumMode by remember { mutableStateOf(settings.getString("home_album_mode", "all") ?: "all") }
@@ -595,7 +599,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     val albumZoom = rememberAlbumZoom(motion.screens)
     fun toggle(photo: GalleryPhoto) { if (photo.key in selected) selected.remove(photo.key) else selected.add(photo.key) }
     fun openPhoto(list: List<GalleryPhoto>, photo: GalleryPhoto) { if (selecting) toggle(photo) else viewer = list to photo.key }
-    fun goTo(next: Tab) { albumZoom.forget(); selected.clear(); openAlbumKey = null; showAlbumVideos = false; showAlbumAllPhotos = false; showBin = false; search = ""; searchOpen = false; if (tab != Tab.Settings) lastTab = tab; tab = next; mediaFilter = "Home" }
+    fun goTo(next: Tab) { albumZoom.forget(); selected.clear(); openAlbumKey = null; showAlbumVideos = false; showAlbumAllPhotos = false; showBin = false; showDuplicates = false; search = ""; searchOpen = false; if (tab != Tab.Settings) lastTab = tab; tab = next; mediaFilter = "Home" }
 
     // ---- Recently deleted ---------------------------------------------------------------------
     fun finishBin(action: BinAction) {
@@ -650,6 +654,11 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 }
             }
             refresh()
+            if (action.standIns.isNotEmpty()) {
+                val left = photos.map { it.key }.toSet()
+                val gone = action.standIns.filterKeys { it !in left }
+                if (gone.isNotEmpty()) updateLibrary { it.withStandIns(gone) }
+            }
         }
     }
     val binLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
@@ -715,11 +724,12 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         set(!wasPinned)
         toast(if (wasPinned) "Unpinned ${album.name}." else "Pinned ${album.name}.", undo = { set(wasPinned) })
     }
-    fun deleteFromGallery(items: List<GalleryPhoto>) {
+    fun deleteFromGallery(items: List<GalleryPhoto>, standIns: Map<String, String> = emptyMap()) {
         val action = BinAction(BinAction.Kind.Trash,
             media = items.filter { RecentlyDeleted.isMediaStore(it.uri) }.map { it.uri },
             hiddenPhotos = items.filter { RecentlyDeleted.isHiddenFile(it) },
-            picked = items.filter { RecentlyDeleted.isPicked(it) })
+            picked = items.filter { RecentlyDeleted.isPicked(it) },
+            standIns = standIns)
         if (action.total == 0) { toast("These can't be deleted from Lumora."); return }
         runBin(action)
     }
@@ -880,13 +890,14 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
     fun freshScreen(key: String) = screenStates.removeState(key)
 
     var backProgress by remember { mutableFloatStateOf(0f) }
-    PredictiveBackHandler(enabled = !privateOpen && (selecting || openAlbumKey != null || showAlbumVideos || showAlbumAllPhotos || showBin || searchOpen || tab != Tab.Photos)) { swipe ->
+    PredictiveBackHandler(enabled = !privateOpen && (selecting || openAlbumKey != null || showAlbumVideos || showAlbumAllPhotos || showBin || showDuplicates || searchOpen || tab != Tab.Photos)) { swipe ->
         try {
         swipe.collect { if (motion.screens) backProgress = it.progress }
         when {
             selecting -> selected.clear()
             searchOpen -> { searchOpen = false; search = "" }
             showBin -> albumZoom.close { showBin = false }
+            showDuplicates -> albumZoom.close { showDuplicates = false }
             openAlbumKey != null -> albumZoom.close { openAlbumKey = null }
             showAlbumVideos -> albumZoom.close { showAlbumVideos = false }
             showAlbumAllPhotos -> albumZoom.close { showAlbumAllPhotos = false }
@@ -899,7 +910,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
 
 
     fun openTab(item: Tab) {
-        val inAlbum = tab == Tab.Albums && (openAlbumKey != null || showBin || showAlbumVideos || showAlbumAllPhotos)
+        val inAlbum = tab == Tab.Albums && (openAlbumKey != null || showBin || showDuplicates || showAlbumVideos || showAlbumAllPhotos)
         if (item == Tab.Albums && inAlbum) albumZoom.closeSoon { goTo(item) } else goTo(item)
     }
 
@@ -995,14 +1006,14 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     album = openAlbum,
                     photoCount = if (showBin) binItems.size else if (showAlbumAllPhotos) albumPhotos.size else timeline.size,
                     loading = loading,
-                    photoFilter = when { showBin -> "Deleted"; showAlbumVideos -> "Videos"; showAlbumAllPhotos -> "All"; else -> "Home" },
+                    photoFilter = when { showBin -> "Deleted"; showDuplicates -> "Duplicates"; showAlbumVideos -> "Videos"; showAlbumAllPhotos -> "All"; else -> "Home" },
                     videoCount = if (showAlbumVideos) albumVideos.size else videoCount,
                     searchOpen = searchOpen,
                     search = search,
                     canSearch = hasAccess && tab != Tab.Settings && (tab == Tab.Photos || openAlbum != null || showAlbumVideos || showAlbumAllPhotos),
                     onSearchToggle = { searchOpen = !searchOpen; if (!searchOpen) search = "" },
                     onSearchChange = { search = it },
-                    onBack = { albumZoom.closeSoon { if (showBin) showBin = false else if (showAlbumVideos) showAlbumVideos = false else if (showAlbumAllPhotos) showAlbumAllPhotos = false else if (mediaFilter != "Home") mediaFilter = "Home" else openAlbumKey = null; search = ""; searchOpen = false } },
+                    onBack = { albumZoom.closeSoon { if (showBin) showBin = false else if (showDuplicates) showDuplicates = false else if (showAlbumVideos) showAlbumVideos = false else if (showAlbumAllPhotos) showAlbumAllPhotos = false else if (mediaFilter != "Home") mediaFilter = "Home" else openAlbumKey = null; search = ""; searchOpen = false } },
                     onSettings = { goTo(Tab.Settings) },
                     onCloseSettings = { tab = lastTab },
                     onAlbumActions = { actionsFor = openAlbum?.key },
@@ -1024,6 +1035,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                 tab == Tab.Photos -> "photos"
                 openAlbum != null -> "album:${openAlbum.key}"
                 showBin -> "deleted"
+                showDuplicates -> "duplicates"
                 showAlbumAllPhotos -> "all"
                 showAlbumVideos -> "videos"
                 else -> "albums"
@@ -1172,12 +1184,23 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                             onOpen = { openPhoto(shownVideos, it) }, onLongPress = ::toggle, locator = thumbnailLocator, sort = gridSort)
                     }
                 }
+                shown == "duplicates" -> DuplicatesScreen(
+                    scan = duplicateScan,
+                    groups = duplicateScan.current(photoByKey),
+                    albumsOf = { key -> lib.albums.filter { key in it.items }.map { it.name } },
+                    onScan = { duplicateScan.start(scope, context, photos) },
+                    onView = { copies, photo -> viewer = copies to photo.key },
+                    onKeepOne = { toast("Keep at least one copy of each.") },
+                    onDelete = { copies, standIns -> deleteFromGallery(copies, standIns) }
+                )
                 else -> AlbumsScreen(
                     photos = timeline,
                     videoAccess = videoAccess,
                     pinnedAlbums = (visibleLumoraAlbums + visibleDeviceAlbums).filter { it.key in pinned },
                     onOpenAll = { freshScreen("all"); showAlbumAllPhotos = true; showAlbumVideos = false; selected.clear(); search = ""; searchOpen = false },
                     onOpenVideos = { freshScreen("videos"); showAlbumVideos = true; showAlbumAllPhotos = false; selected.clear(); search = ""; searchOpen = false },
+                    duplicatesLabel = duplicateScan.label(duplicateScan.current(photoByKey)?.sumOf { it.items.size - 1 }),
+                    onOpenDuplicates = { freshScreen("duplicates"); showDuplicates = true; selected.clear(); search = ""; searchOpen = false },
                     binCount = binItems.size,
                     binVideoCount = binItems.count { it.isVideo },
                     onOpenBin = { freshScreen("deleted"); showBin = true; showAlbumVideos = false; showAlbumAllPhotos = false; selected.clear(); search = ""; searchOpen = false },
@@ -1676,7 +1699,7 @@ private fun Header(
         if (searchOpen && canSearch) {
             SearchTopBar(search, onSearchChange, "Search by file name", onClose = onSearchToggle)
         } else Row(verticalAlignment = Alignment.CenterVertically) {
-            if ((album != null && tab == Tab.Albums) || (tab == Tab.Photos && photoFilter != "Home") || (tab == Tab.Albums && photoFilter in listOf("Videos", "All", "Deleted"))) {
+            if ((album != null && tab == Tab.Albums) || (tab == Tab.Photos && photoFilter != "Home") || (tab == Tab.Albums && photoFilter in listOf("Videos", "All", "Deleted", "Duplicates"))) {
                 IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Back", tint = LumoraColors.TextPrimary) }
             } else Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -1687,6 +1710,7 @@ private fun Header(
                         tab == Tab.Albums && photoFilter == "Videos" -> "Videos"
                         tab == Tab.Albums && photoFilter == "All" -> "All photos"
                         tab == Tab.Albums && photoFilter == "Deleted" -> "Recently deleted"
+                        tab == Tab.Albums && photoFilter == "Duplicates" -> "Duplicates"
                         tab == Tab.Albums -> "Albums"
                         tab == Tab.Photos && photoFilter == "All" -> "All photos"
                         tab == Tab.Photos && photoFilter == "Videos" -> "Videos"
@@ -1703,6 +1727,7 @@ private fun Header(
                         (tab == Tab.Photos || tab == Tab.Albums) && photoFilter == "Videos" -> "$videoCount videos"
                         tab == Tab.Albums && photoFilter == "All" -> "$photoCount photos"
                         tab == Tab.Albums && photoFilter == "Deleted" -> itemsText(photoCount)
+                        tab == Tab.Albums && photoFilter == "Duplicates" -> "Exact copies"
                         tab == Tab.Photos && photoFilter == "All" -> "$photoCount items"
                         loading && photoCount == 0 -> "Finding your photos…"
                         else -> "$photoCount items"
@@ -2150,6 +2175,8 @@ private fun AlbumsScreen(
     pinnedAlbums: List<AlbumSummary>,
     onOpenAll: () -> Unit,
     onOpenVideos: () -> Unit,
+    duplicatesLabel: String,
+    onOpenDuplicates: () -> Unit,
     binCount: Int,
     binVideoCount: Int,
     onOpenBin: () -> Unit,
@@ -2223,7 +2250,7 @@ private fun AlbumsScreen(
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Pinned", color = LumoraColors.TextPrimary, fontSize = 20.sp, fontFamily = TitleFont, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
-                    Text("${pinnedAlbums.size + 3}", color = LumoraColors.TextSecondary, fontSize = 12.sp)
+                    Text("${pinnedAlbums.size + 4}", color = LumoraColors.TextSecondary, fontSize = 12.sp)
                 }
             }
             item { HomeShortcutCard("All photos", mediaCountText(photos), Icons.Rounded.PhotoLibrary, photos.firstOrNull()?.uri, null, onOpenAll, zoomId = "shortcut:all") }
@@ -2235,6 +2262,7 @@ private fun AlbumsScreen(
             }
             // No cover picture: deleted photos shouldn't greet you on the Albums tab.
             item { HomeShortcutCard("Recently deleted", mediaCountText(binCount - binVideoCount, binVideoCount), Icons.Rounded.DeleteOutline, null, null, onOpenBin, zoomId = "shortcut:deleted") }
+            item { HomeShortcutCard("Duplicates", duplicatesLabel, Icons.Rounded.ContentCopy, null, null, onOpenDuplicates, zoomId = "shortcut:duplicates") }
             items(pinnedAlbums, key = { "album-shortcut:${it.key}" }) { album ->
                 HomeAlbumCard(album, onOpen = { onOpen(album) }, onTogglePin = { onTogglePin(album) }, onActions = { onActions(album) })
             }
@@ -2290,7 +2318,7 @@ private fun AlbumsScreen(
 
 private fun screenDepth(screen: String) = when {
     screen == "settings" -> 2
-    screen.startsWith("album:") || screen == "all" || screen == "videos" || screen == "deleted" -> 1
+    screen.startsWith("album:") || screen == "all" || screen == "videos" || screen == "deleted" || screen == "duplicates" -> 1
     else -> 0
 }
 
