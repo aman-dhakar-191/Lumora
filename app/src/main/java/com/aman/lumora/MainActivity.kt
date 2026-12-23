@@ -1520,8 +1520,8 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                         " The ${itemsText(action.picked.size)} you picked with Android's photo picker only leave Lumora."
             }) },
             confirmButton = {
-                TextButton(onClick = { confirmBin = null; runBin(action, confirmed = true) }) {
-                    Text(if (onlyPicked) "Remove ${itemsText(n)}" else if (permanent) "Delete ${itemsText(n)} for good" else "Delete ${itemsText(n)}", color = LumoraColors.Danger)
+                DangerButton(if (onlyPicked) "Remove ${itemsText(n)}" else if (permanent) "Delete ${itemsText(n)} for good" else "Delete ${itemsText(n)}") {
+                    confirmBin = null; runBin(action, confirmed = true)
                 }
             },
             dismissButton = { TextButton(onClick = { confirmBin = null }) { Text("Cancel") } }
@@ -1944,14 +1944,7 @@ private fun AddToAlbumScreen(
             if (searchOpen) {
                 SearchTopBar(search, { search = it }, "Search albums", onClose = { searchOpen = false; search = "" },
                     modifier = Modifier.padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 4.dp))
-            } else Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) { Icon(Icons.Rounded.ArrowBack, "Back", tint = LumoraColors.TextPrimary) }
-                Column(Modifier.weight(1f)) {
-                    Text("Add $count to album", color = LumoraColors.TextPrimary, fontSize = 22.sp, fontFamily = TitleFont,
-                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("Pick a Lumora album or a phone album", color = LumoraColors.TextSecondary, fontSize = 13.sp)
-                }
+            } else PickerTopBar("Add $count to album", "Pick a Lumora album or a phone album", onBack = onClose) {
                 IconButton(onClick = { searchOpen = true }) { Icon(Icons.Rounded.Search, "Search albums", tint = LumoraColors.TextPrimary) }
             }
             if (canMove) {
@@ -1968,8 +1961,8 @@ private fun AddToAlbumScreen(
                 columns = GridCells.Adaptive(minSize = 104.dp),
                 state = albumGrid,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (shownPinned.isNotEmpty()) {
@@ -2029,13 +2022,15 @@ internal fun PickerSectionHeader(title: String, subtitle: String) {
 
 @Composable
 private fun PickerAlbumTile(album: AlbumSummary, pinned: Boolean = false, onClick: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface).clickable(onClick = onClick)) {
+    val press = remember { MutableInteractionSource() }
+    Column(Modifier.pressShrink(press).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
+        .clickable(interactionSource = press, indication = LocalIndication.current, onClick = onClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
             val cover = album.cover
             if (cover != null) AsyncImage(cover.uri, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             else Icon(Icons.Rounded.PhotoAlbum, null, tint = LumoraColors.TextMuted, modifier = Modifier.size(32.dp))
         }
-        Column(Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(album.name, color = LumoraColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
@@ -2052,16 +2047,18 @@ private fun PickerAlbumTile(album: AlbumSummary, pinned: Boolean = false, onClic
 
 @Composable
 internal fun PickerNewTile(label: String, subtitle: String, icon: ImageVector, onClick: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).border(1.dp, LumoraColors.Outline, RoundedCornerShape(16.dp))
-        .clickable(onClick = onClick)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
+    val press = remember { MutableInteractionSource() }
+    // A card like the album tiles beside it (no border), with the accent circle where a cover would be.
+    Column(Modifier.pressShrink(press).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
+        .clickable(interactionSource = press, indication = LocalIndication.current, role = Role.Button, onClick = onClick)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).background(LumoraColors.Accent.copy(alpha = 0.08f)), contentAlignment = Alignment.Center) {
             Box(Modifier.size(48.dp).clip(CircleShape).background(LumoraColors.Accent.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
                 Icon(icon, null, tint = LumoraColors.Accent)
             }
         }
-        Column(Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(label, color = LumoraColors.Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, color = LumoraColors.TextSecondary, fontSize = 12.sp)
+            Text(subtitle, color = LumoraColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
