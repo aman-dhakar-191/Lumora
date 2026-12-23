@@ -1377,7 +1377,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             when (album.kind) {
                 // "Picked" is only Lumora's list of photos picked in an older version, not a folder.
                 AlbumSummary.Kind.Device -> if (album.key == "picked")
-                    SheetRow(Icons.Rounded.DeleteOutline, "Remove album", LumoraColors.Danger, row { removePickedAlbum = true })
+                    SheetRow(Icons.Rounded.DeleteOutline, "Remove album", LumoraColors.Danger, onClick = row { removePickedAlbum = true })
                 else SheetRow(Icons.Rounded.VisibilityOff, "Hide album", onClick = row {
                     if (Build.VERSION.SDK_INT < 29 || album.folderPath.isBlank()) toast("This album's folder can't be hidden on this phone.")
                     else if (LumoraOnlyFolders.hasAllFilesAccess()) hideAlbum(album) { LumoraOnlyFolders.enableDirect(context, album) }
@@ -1400,7 +1400,7 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             SheetRow(Icons.Rounded.Lock, "Move to Private Space", onClick = row { encryptAlbumCandidate = album })
             if (album.kind == AlbumSummary.Kind.Lumora) {
                 SheetRow(Icons.Rounded.Edit, "Rename album", onClick = row { renameAlbum = lib.albums.firstOrNull { it.key == album.key } })
-                SheetRow(Icons.Rounded.DeleteOutline, "Remove album", LumoraColors.Danger, row { deleteAlbum = lib.albums.firstOrNull { it.key == album.key } })
+                SheetRow(Icons.Rounded.DeleteOutline, "Remove album", LumoraColors.Danger, onClick = row { deleteAlbum = lib.albums.firstOrNull { it.key == album.key } })
             }
         }
     }
@@ -1865,12 +1865,12 @@ private fun SelectionActions(
         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 4.dp, vertical = 6.dp)) {
             if (inBin) {
                 BarAction(Icons.Rounded.RestoreFromTrash, "Restore", onClick = onRestore)
-                BarAction(Icons.Rounded.DeleteForever, "Delete", LumoraColors.Danger, onDelete)
+                BarAction(Icons.Rounded.DeleteForever, "Delete", LumoraColors.Danger, onClick = onDelete)
             } else {
                 BarAction(Icons.Rounded.Share, "Share", onClick = onShare)
                 BarAction(Icons.Rounded.LibraryAdd, "Add to album", onClick = onAddToAlbum)
                 if (onMoveToPrivate != null) BarAction(Icons.Rounded.EnhancedEncryption, "Private", onClick = onMoveToPrivate)
-                BarAction(Icons.Rounded.DeleteOutline, "Delete", LumoraColors.Danger, onDelete)
+                BarAction(Icons.Rounded.DeleteOutline, "Delete", LumoraColors.Danger, onClick = onDelete)
                 if (inLumoraAlbum) {
                     BarAction(Icons.Rounded.MoreVert, "More") { more = true }
                     DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
