@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- The window behind the dark interface is dark too, so opening Lumora doesn't flash white. -->
-    <style name="Theme.Lumora" parent="@android:style/Theme.Material.NoActionBar">
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- The window behind the app matches the phone's theme, so opening Lumora doesn't flash.
+         The system bars match too, with dark icons on the light background. -->
+    <style name="Theme.Lumora" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/lumora_background</item>
+        <item name="android:statusBarColor">@color/lumora_background</item>
+        <item name="android:navigationBarColor">@color/lumora_background</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
     </style>
 </resources>

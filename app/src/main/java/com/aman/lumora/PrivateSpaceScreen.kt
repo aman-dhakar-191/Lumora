@@ -172,7 +172,7 @@ private fun LockedView(
                 }
             }
             Spacer(Modifier.height(20.dp))
-            Text("Private Space", color = LumoraColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+            Text("Private Space", color = LumoraColors.TextPrimary, fontSize = 24.sp, fontFamily = TitleFont, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             val body = when (availability) {
                 PrivateSpaceLock.Availability.Ready -> "Unlock with your fingerprint, face or screen lock."
@@ -617,7 +617,7 @@ private fun UnlockedPrivateSpace(
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { leave(onClose) }) { Icon(Icons.Rounded.Close, "Close Private Space", tint = LumoraColors.TextPrimary) }
             Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                Text("Private Space", color = LumoraColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Text("Private Space", color = LumoraColors.TextPrimary, fontSize = 22.sp, fontFamily = TitleFont, fontWeight = FontWeight.SemiBold)
                 Text("Encrypted · hidden from every gallery, Lumora included · locks when you leave", color = LumoraColors.TextSecondary, fontSize = 12.sp)
             }
             IconButton(onClick = { view = PrivateView.Settings }) { Icon(Icons.Rounded.Settings, "Private Space settings", tint = LumoraColors.TextPrimary) }
@@ -639,18 +639,14 @@ private fun UnlockedPrivateSpace(
             }
             progress?.let { text ->
                 item {
-                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LumoraColors.Surface).padding(14.dp)) {
-                        Text(text, color = LumoraColors.TextPrimary, fontSize = 13.sp)
-                        Spacer(Modifier.height(8.dp))
-                        LinearProgressIndicator(progress = { progressFraction }, modifier = Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(6.dp))
-                        Text("Keep Lumora open until this finishes.", color = LumoraColors.TextMuted, fontSize = 12.sp)
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(LumoraColors.Surface).padding(14.dp)) {
+                        ProgressWithTile(text, progressFraction)
                     }
                 }
             }
             notice?.let { text ->
                 item {
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LumoraColors.Surface).padding(start = 14.dp),
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(LumoraColors.Surface).padding(start = 14.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Text(text, color = LumoraColors.Teal, fontSize = 13.sp, modifier = Modifier.weight(1f).padding(vertical = 12.dp))
                         IconButton(onClick = { notice = null }) { Icon(Icons.Rounded.Close, "Dismiss", tint = LumoraColors.TextMuted) }
@@ -862,7 +858,7 @@ private fun HiddenStoredAlbumView(store: HiddenSpaceStore, album: HiddenSpaceSto
                 items(photos, key = { it.key }) { photo ->
                     Box {
                         AsyncImage(photo.uri, photo.name, Modifier.fillMaxWidth().aspectRatio(1f)
-                            .clip(RoundedCornerShape(5.dp)).clickable { viewing = photo }, contentScale = ContentScale.Crop,
+                            .clip(RoundedCornerShape(4.dp)).clickable { viewing = photo }, contentScale = ContentScale.Crop,
                             onSuccess = { state -> locator.rememberThumbnail(photo.key, state.result.memoryCacheKey) })
                         if (photo.isVideo) VideoDurationBadge(rememberVideoDuration(photo), Modifier.align(Alignment.BottomEnd).padding(5.dp))
                     }
@@ -881,7 +877,7 @@ private fun PrivateTopBar(title: String, subtitle: String, onBack: () -> Unit, a
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Back", tint = LumoraColors.TextPrimary) }
         Column(Modifier.weight(1f).padding(start = 4.dp)) {
-            Text(title, color = LumoraColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = LumoraColors.TextPrimary, fontSize = 18.sp, fontFamily = TitleFont, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, color = LumoraColors.TextSecondary, fontSize = 12.sp)
         }
         actions()
@@ -947,7 +943,7 @@ private fun EncryptedAlbumView(
     Column(Modifier.fillMaxSize()) {
         if (selected.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { selected.clear() }) { Icon(Icons.Rounded.Close, "Cancel selection", tint = LumoraColors.TextPrimary) }
-            Text("${selected.size} selected", color = LumoraColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text("${selected.size} selected", color = LumoraColors.TextPrimary, fontSize = 18.sp, fontFamily = TitleFont, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             TextButton(onClick = { selected.clear(); selected.addAll(list.orEmpty().map { it.id }) }) { Text("Select all") }
             Button(enabled = !busy, onClick = { onMoveOut(selected.toSet()) }) {
                 Icon(Icons.Rounded.LockOpen, null); Spacer(Modifier.width(6.dp)); Text("Move out")
@@ -958,16 +954,12 @@ private fun EncryptedAlbumView(
             IconButton(onClick = onLock) { Icon(Icons.Rounded.Lock, "Lock now", tint = LumoraColors.Accent) }
         }
         progress?.let { text ->
-            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(14.dp)).background(LumoraColors.Surface).padding(14.dp)) {
-                Text(text, color = LumoraColors.TextPrimary, fontSize = 13.sp)
-                Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(progress = { progressFraction }, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(6.dp))
-                Text("Keep Lumora open until this finishes.", color = LumoraColors.TextMuted, fontSize = 12.sp)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp)).background(LumoraColors.Surface).padding(14.dp)) {
+                ProgressWithTile(text, progressFraction)
             }
         }
         notice?.let { text ->
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(14.dp)).background(LumoraColors.Surface).padding(start = 14.dp),
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp)).background(LumoraColors.Surface).padding(start = 14.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(text, color = LumoraColors.Teal, fontSize = 13.sp, modifier = Modifier.weight(1f).padding(vertical = 12.dp))
                 IconButton(onClick = onDismissNotice) { Icon(Icons.Rounded.Close, "Dismiss", tint = LumoraColors.TextMuted) }
@@ -1034,7 +1026,7 @@ private fun EncryptedThumbnail(store: PrivateSpaceStore, item: PrivateSpaceStore
         }
         if (loaded != null) { PrivateThumbnails.cache.put(item.id, loaded); bitmap = loaded } else failed = true
     }
-    Box(modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp)).background(LumoraColors.Surface)
+    Box(modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(4.dp)).background(LumoraColors.Surface)
         .semantics { contentDescription = item.name }, contentAlignment = Alignment.Center) {
         val image = bitmap
         when {
@@ -1221,7 +1213,7 @@ private fun GalleryPickerView(
             horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             items(shown, key = { it.key }) { photo ->
                 val isChosen = photo.key in chosen
-                Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp)).background(LumoraColors.Surface)
+                Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(4.dp)).background(LumoraColors.Surface)
                     .clickable { if (isChosen) chosen.remove(photo.key) else chosen.add(photo.key) }) {
                     AsyncImage(photo.uri, photo.name, Modifier.fillMaxSize().graphicsLayer { if (isChosen) { scaleX = 0.88f; scaleY = 0.88f } },
                         contentScale = ContentScale.Crop)
@@ -1296,3 +1288,15 @@ private fun MoveOutSheet(target: MoveOut, enabled: Boolean, onDismiss: () -> Uni
 }
 
 private fun itemsCount(n: Int) = if (n == 1) "1 item" else "$n items"
+
+@Composable
+private fun ProgressWithTile(text: String, fraction: Float) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        FillTile(fraction, Modifier.size(56.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("$text · ${(fraction * 100).toInt()}%", color = LumoraColors.TextPrimary, fontSize = 14.sp)
+            Text("Keep Lumora open until this finishes.", color = LumoraColors.TextMuted, fontSize = 12.sp)
+        }
+    }
+}

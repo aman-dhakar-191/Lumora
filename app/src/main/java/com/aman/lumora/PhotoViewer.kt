@@ -306,7 +306,7 @@ fun <T> MediaViewer(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
         )
-    ) {
+    ) { ViewerTheme {
         val dialogView = LocalView.current
         // The viewer draws its own backdrop and motion, so switch off the window's fade and dim.
         DisposableEffect(dialogView) {
@@ -323,6 +323,11 @@ fun <T> MediaViewer(
                 }
                 statusBarColor = android.graphics.Color.TRANSPARENT
                 navigationBarColor = android.graphics.Color.TRANSPARENT
+                // Light system icons over the black backdrop, whatever the phone's theme.
+                WindowCompat.getInsetsController(this, decorView).apply {
+                    isAppearanceLightStatusBars = false
+                    isAppearanceLightNavigationBars = false
+                }
             }
             onDispose { }
         }
@@ -442,13 +447,13 @@ fun <T> MediaViewer(
                     Modifier.fillMaxSize()
                         .onSizeChanged { pageSize = it }
                         .graphicsLayer {
-                            val f = frame(size.width, size.height, 6.dp.toPx())
+                            val f = frame(size.width, size.height, 4.dp.toPx())
                             scaleX = f.scale; scaleY = f.scale
                             translationX = f.tx; translationY = f.ty
                             alpha = f.alpha
                         }
                         .drawWithContent {
-                            val clip = frame(size.width, size.height, 6.dp.toPx()).clip
+                            val clip = frame(size.width, size.height, 4.dp.toPx()).clip
                             if (clip == null) drawContent()
                             else clipPath(Path().apply { addRoundRect(clip) }) { this@drawWithContent.drawContent() }
                         }
@@ -581,7 +586,7 @@ fun <T> MediaViewer(
                     ) {
                         Icon(action.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
                         Spacer(Modifier.height(3.dp))
-                        Text(action.label, color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, maxLines = 1)
+                        Text(action.label, color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, maxLines = 1)
                     }
                 }
             } else if (!isVideo(current)) Text(
@@ -596,7 +601,7 @@ fun <T> MediaViewer(
                 .then(if (immersive || actionBarPx == 0) Modifier.navigationBarsPadding() else Modifier.padding(bottom = barInset)))
         }
         }
-    }
+    } }
 }
 
 /** One button in the viewer's bottom bar. */

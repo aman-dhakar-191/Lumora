@@ -289,7 +289,7 @@ fun LumoraVideoPlayer(
         // fillMaxWidth first, a tall video in landscape was stretched to full width and cropped.
         Box(Modifier.aspectRatio(aspect).then(seekModifier))
 
-        error?.let { Text(it, color = LumoraColors.TextSecondary, modifier = Modifier.padding(24.dp), textAlign = TextAlign.Center) }
+        error?.let { Text(it, color = DarkPalette.textSecondary, modifier = Modifier.padding(24.dp), textAlign = TextAlign.Center) }
         if (error == null && !prepared) CircularProgressIndicator(color = Color.White)
 
         // Double tap: how far you've jumped, on the side you tapped.
@@ -415,7 +415,7 @@ fun VideoDurationBadge(durationMs: Long, modifier: Modifier = Modifier) {
         if (durationMs > 0) {
             Spacer(Modifier.width(2.dp))
             Text(formatVideoTime(durationMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()), color = Color.White,
-                fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
