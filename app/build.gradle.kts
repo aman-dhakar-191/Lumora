@@ -48,6 +48,20 @@ android {
         debug { applicationIdSuffix = ".debug" }
     }
 
+    // Two builds from one code base (src/main is shared):
+    //  - insider: everything, under the app id Lumora has always had, released as vX.Y.Z.
+    //  - stable:  the gallery only, installable beside insider, released as stable-vX.Y.Z. AI agents and MemoryBook
+    //             live in src/insider and its dependencies, so this APK holds none of them
+    //             (checked by scripts/check-stable-build.sh). src/stable has the empty counterparts.
+    flavorDimensions += "channel"
+    productFlavors {
+        create("insider") { dimension = "channel" }
+        create("stable") {
+            dimension = "channel"
+            applicationIdSuffix = ".stable"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -71,22 +85,29 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.biometric:biometric:1.1.0")
+    // biometric alone brings an old Fragment; both builds use the same newer one.
+    implementation("androidx.fragment:fragment:1.5.7")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
     // AI agents (Settings > AI agents, off by default)
-    implementation("aman-dhakar-191:agent-tools-sdk:0.14.3@aar")
+    "insiderImplementation"("aman-dhakar-191:agent-tools-sdk:0.14.3@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
-    implementation("com.google.mlkit:text-recognition:16.0.1")
+    "insiderImplementation"("com.google.mlkit:text-recognition:16.0.1")
     // MemoryBook: Google sign-in on MemoryBook's Firebase project, pages in Firestore
-    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
-    implementation("com.google.firebase:firebase-auth")
-    implementation("com.google.firebase:firebase-firestore")
-    implementation("androidx.credentials:credentials:1.3.0")
-    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
-    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
+    "insiderImplementation"(platform("com.google.firebase:firebase-bom:33.7.0"))
+    "insiderImplementation"("com.google.firebase:firebase-auth")
+    "insiderImplementation"("com.google.firebase:firebase-firestore")
+    "insiderImplementation"("androidx.credentials:credentials:1.3.0")
+    "insiderImplementation"("androidx.credentials:credentials-play-services-auth:1.3.0")
+    "insiderImplementation"("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    "insiderImplementation"("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+}
+
+// google-services.json is for MemoryBook's Firebase project and only Insider uses it; Stable has no entry there.
+tasks.configureEach {
+    if (name.startsWith("processStable") && name.endsWith("GoogleServices")) enabled = false
 }

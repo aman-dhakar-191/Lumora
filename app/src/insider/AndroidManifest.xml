@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What only Insider declares: AI agents and MemoryBook. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- AI agents (Settings > AI agents, off by default): wallpaper, and the notifications that hand a share or a
+         Trash confirmation to the user. -->
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- AI agents > Transcribe videos (off by default): Android's on-device speech recognizer needs it, even though
+         Lumora only gives it a video's own sound and never records. Asked for only when that switch is turned on. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- MemoryBook upload. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <queries>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+        <intent>
+            <action android:name="android.intent.action.SEND_MULTIPLE" />
+            <data android:mimeType="image/*" />
+        </intent>
+    </queries>
+    <application>
+        <!-- Tools for AI agents through Agent Bridge. Off until Settings > AI agents is turned on. -->
+        <service
+            android:name=".agent.LumoraAgentTools"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.amandhakar.agenttools.TOOL_SERVICE" />
+            </intent-filter>
+            <meta-data
+                android:name="io.github.amandhakar.agenttools.DESCRIPTION"
+                android:value="Find and preview photos, make albums, share to WhatsApp or MemoryBook, clean up, favourites, wallpaper" />
+        </service>
+        <receiver android:name=".agent.AgentDailyReceiver" android:exported="false" />
+        <activity
+            android:name=".agent.AgentRequestActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- "MemoryBook album" in share menus: adds the photos as new pages in a MemoryBook album. -->
+        <activity
+            android:name=".memorybook.MemoryBookShareActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="MemoryBook album"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
