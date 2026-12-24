@@ -72,17 +72,10 @@ class TimelineMathTest {
         assertEquals("2025", TimelineMarks.yearLabel(dates[3], ZoneOffset.UTC))
     }
 
-    @Test fun aDragCanMoveThroughAHugeDay() {
-        // Two photos on one day, then 2,000 on the next, three across.
-        val stops = TimelineMarks.reachable(listOf(0, 2), 2002, columns = 3, split = true, aligned = true)
-        assertEquals(listOf(0, 2, 71), stops.take(3))
-        assertEquals(2000, stops.last())
-        assertEquals(31, stops.size)
-    }
-
-    @Test fun shortDaysKeepOneStopAndTheListEndIsReachable() {
-        assertEquals(listOf(0, 3, 9), TimelineMarks.reachable(listOf(0, 3), 12, columns = 3, split = true, aligned = true))
-        assertEquals(listOf(0, 5, 96), TimelineMarks.reachable(listOf(0, 5), 100, columns = 3, split = false, aligned = false))
+    @Test fun theListEndIsReachableWhenDraggingByYear() {
+        assertEquals(listOf(0, 3, 9), TimelineMarks.withEnd(listOf(0, 3), 12, columns = 3, aligned = true))
+        assertEquals(listOf(0, 5, 96), TimelineMarks.withEnd(listOf(0, 5), 100, columns = 3, aligned = false))
+        assertEquals(listOf(0, 3), TimelineMarks.withEnd(listOf(0, 3), 5, columns = 3, aligned = true))
     }
 
     @Test fun letterMarks() {
