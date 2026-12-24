@@ -327,7 +327,7 @@ fun rememberListSource(list: LazyListState): TimelineSource = remember(list) {
 /** Where the dot is on screen, so another gesture can leave a touch on it alone. */
 class TimelineThumbArea { var bounds: Rect? = null }
 
-/** Lays the indicator over its sibling in a Box. Touches anywhere but the dot pass through. */
+/** Lays the indicator over its sibling in a Box. Touches anywhere but the pill pass through. */
 @Composable
 fun BoxScope.TimelineScroller(source: TimelineSource, area: TimelineThumbArea? = null) {
     var dragging by remember(source) { mutableStateOf(false) }
@@ -349,13 +349,15 @@ fun BoxScope.TimelineScroller(source: TimelineSource, area: TimelineThumbArea? =
     val scope = rememberCoroutineScope()
     var height by remember { mutableIntStateOf(0) }
     var finger by remember { mutableFloatStateOf(0f) }
-    val thumb = 48.dp
-    val thumbPx = with(LocalDensity.current) { thumb.toPx() }
+    // The box that takes the touch: taller than the pill inside it, so it's easy to catch.
+    val thumbWidth = 48.dp
+    val thumbHeight = 64.dp
+    val thumbPx = with(LocalDensity.current) { thumbHeight.toPx() }
     // Set for the length of a drag that moves by date or year.
     var stepper by remember(source) { mutableStateOf<TimelineStepper?>(null) }
     var stop by remember(source) { mutableIntStateOf(0) }
     val stopTravel = with(LocalDensity.current) { 14.dp.toPx() }
-    // Moving by date is slower than the finger, so the dot stays where the list really is.
+    // Moving by date is slower than the finger, so the pill stays where the list really is.
     fun thumbTop() = ((if (dragging && stepper?.relative != true) finger else source.fraction) * (height - thumbPx).coerceAtLeast(0f))
     LaunchedEffect(dragging, source) {
         if (!dragging) return@LaunchedEffect
@@ -377,12 +379,13 @@ fun BoxScope.TimelineScroller(source: TimelineSource, area: TimelineThumbArea? =
             .background(Brush.horizontalGradient(listOf(Color.Transparent, LumoraColors.Background))))
         Box(Modifier.fillMaxSize().padding(top = 8.dp, bottom = 14.dp).onSizeChanged { height = it.height }) {
             if (marks.isNotEmpty()) TimelineMarksColumn(marks, height - thumbPx, thumbPx / 2)
-            val dot by animateDpAsState(if (dragging) 28.dp else 20.dp, label = "timelineDot")
+            val pillWidth by animateDpAsState(if (dragging) 16.dp else 12.dp, label = "timelinePillWidth")
+            val pillHeight by animateDpAsState(if (dragging) 56.dp else 48.dp, label = "timelinePillHeight")
             Box(
                 Modifier.align(Alignment.TopEnd)
                     .offset { IntOffset(0, thumbTop().roundToInt()) }
-                    .size(thumb)
-                    // Keeps Android's back swipe off the dot.
+                    .size(thumbWidth, thumbHeight)
+                    // Keeps Android's back swipe off the pill.
                     .systemGestureExclusion()
                     .onGloballyPositioned { area?.bounds = it.boundsInRoot() }
                     .pointerInput(source) {
@@ -424,13 +427,16 @@ fun BoxScope.TimelineScroller(source: TimelineSource, area: TimelineThumbArea? =
                     },
                 contentAlignment = Alignment.CenterEnd
             ) {
-                Box(Modifier.padding(end = 6.dp).size(dot).background(LumoraColors.Background, CircleShape)
+                // A rectangle with half-circle ends, ringed so it stands out on any photo.
+                Box(Modifier.padding(end = 3.dp).size(pillWidth + 6.dp, pillHeight + 6.dp)
+                    .background(LumoraColors.Background, CircleShape)
                     .padding(3.dp).background(LumoraColors.Accent, CircleShape))
             }
             label?.let { text ->
                 Text(text, color = LumoraColors.OnAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1,
                     modifier = Modifier.align(Alignment.TopEnd)
-                        .offset { IntOffset(0, (thumbTop() + 6.dp.toPx()).roundToInt()) }
+                        // Raised above the finger on the pill; at the very top it stops there.
+                        .offset { IntOffset(0, (thumbTop() - 44.dp.toPx()).coerceAtLeast(0f).roundToInt()) }
                         .padding(end = if (marks.isNotEmpty()) 104.dp else 52.dp)
                         .background(LumoraColors.Accent, CircleShape)
                         .padding(horizontal = 14.dp, vertical = 8.dp))
