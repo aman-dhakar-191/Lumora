@@ -39,6 +39,8 @@ data class AgentItem(
     /** The phone album's id, e.g. "device:-1739773001". */
     val albumKey: String,
     val isFavorite: Boolean,
+    /** The media library's own date, which the search index uses to tell whether a file changed. */
+    val indexDate: Long = dateSeconds,
 ) {
     val isScreenshot: Boolean
         get() = relativePath.contains("screenshot", ignoreCase = true) || name.startsWith("Screenshot", ignoreCase = true)
@@ -123,11 +125,13 @@ object AgentMedia {
                 if (relative.split('/').any { it.startsWith(".") }) continue
                 val mediaId = c.getLong(iId)
                 val taken = if (iTaken >= 0) c.getLong(iTaken) else 0L
+                val fileName = c.getString(iName) ?: if (video) "Video" else "Photo"
+                val added = c.getLong(iAdded)
                 into += AgentItem(
                     id = if (video) "ms:video:$mediaId" else "ms:$mediaId",
                     uri = ContentUris.withAppendedId(collection, mediaId),
-                    name = c.getString(iName) ?: if (video) "Video" else "Photo",
-                    dateSeconds = if (taken > 0) taken / 1000 else c.getLong(iAdded),
+                    name = fileName,
+                    dateSeconds = com.aman.lumora.DateGuess.resolve(taken / 1000, fileName, added).seconds,
                     isVideo = video,
                     mimeType = c.getString(iMime) ?: if (video) "video/*" else "image/*",
                     sizeBytes = if (iSize >= 0) c.getLong(iSize) else 0L,
@@ -140,6 +144,7 @@ object AgentMedia {
                         if (iData >= 0) c.getString(iData) else raw),
                     albumKey = "device:" + (c.getString(iBucket) ?: "unknown"),
                     isFavorite = iFav >= 0 && c.getInt(iFav) == 1,
+                    indexDate = if (taken > 0) taken / 1000 else added,
                 )
             }
         }

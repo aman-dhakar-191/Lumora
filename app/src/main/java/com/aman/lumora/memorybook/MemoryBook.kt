@@ -10,6 +10,7 @@ import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
@@ -17,6 +18,7 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.exifinterface.media.ExifInterface
+import com.aman.lumora.DateGuess
 import com.aman.lumora.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -217,7 +219,7 @@ object MemoryBook {
         }
         if (lat == 0.0 && lng == 0.0) { lat = null; lng = null }
 
-        // When it was taken: Android's own record first, then the photo's EXIF.
+        // When it was taken: Android's own record first, then the photo's EXIF, then its file name.
         var takenEpoch: Long? = null
         if (uri.authority == MediaStore.AUTHORITY) {
             runCatching {
@@ -233,6 +235,14 @@ object MemoryBook {
                         .atZone(ZoneId.systemDefault()).toEpochSecond()
                 }
             }
+        }
+        if (takenEpoch == null) {
+            val fileName = runCatching {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+                }
+            }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+            takenEpoch = DateGuess.fromName(fileName)
         }
         val taken = takenEpoch?.let {
             Instant.ofEpochSecond(it).atZone(ZoneId.systemDefault()).toLocalDateTime()

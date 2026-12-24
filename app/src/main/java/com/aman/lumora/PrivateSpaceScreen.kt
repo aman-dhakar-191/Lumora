@@ -1081,11 +1081,9 @@ private fun EncryptedAlbumView(
     LaunchedEffect(album.id, album.itemCount) {
         items = withContext(Dispatchers.IO) { store.sortedItems(album.id) }
         selected.retainAll(items.orEmpty().map { it.id }.toSet())
-        // Older albums don't know when each item was taken: work it out once, then sort again.
-        if (items.orEmpty().any { it.dateSeconds <= 0L }) {
-            val filled = withContext(Dispatchers.IO) { runCatching { store.fillMissingDates(album.id) }.getOrDefault(0) }
-            if (filled > 0) items = withContext(Dispatchers.IO) { store.sortedItems(album.id) }
-        }
+        // Work out missing or copy-day dates once per item, then sort again.
+        val filled = withContext(Dispatchers.IO) { runCatching { store.fillMissingDates(album.id) }.getOrDefault(0) }
+        if (filled > 0) items = withContext(Dispatchers.IO) { store.sortedItems(album.id) }
         val loaded = items.orEmpty()
         withContext(Dispatchers.IO) {
             loaded.associate { it.id to it.file.lastModified() / 1000 } to loaded.associate { it.id to (if (it.size > 0) it.size else it.file.length()) }

@@ -698,5 +698,6 @@ fun PhotoViewer(
 private fun viewerDate(context: android.content.Context, photo: GalleryPhoto): String {
     if (photo.dateSeconds <= 0L) return photo.name
     val day = DayGroups.group(listOf(photo), { it.dateSeconds }).first().title
+    if (photo.dayOnly) return day
     return day + ", " + android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(photo.dateSeconds * 1000))
 }

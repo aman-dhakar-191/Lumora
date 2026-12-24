@@ -37,7 +37,9 @@ data class GalleryPhoto(
     /** When it was taken, in seconds; 0 when unknown (then [dateSeconds] stands in). */
     val takenSeconds: Long = 0L,
     /** File size in bytes; 0 when unknown. */
-    val sizeBytes: Long = 0L
+    val sizeBytes: Long = 0L,
+    /** Only the day is known (read from a name such as WhatsApp's), so no time is shown. */
+    val dayOnly: Boolean = false
 )
 
 /**
@@ -232,11 +234,13 @@ fun loadPhotos(
             val mediaId = cursor.getLong(id)
             val takenMs = cursor.getLong(taken)
             val addedSeconds = cursor.getLong(added)
+            val fileName = cursor.getString(name) ?: "Photo"
+            val dated = DateGuess.resolve(takenMs / 1000, fileName, addedSeconds)
             result += GalleryPhoto(
                 key = "ms:$mediaId",
                 uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, mediaId),
-                name = cursor.getString(name) ?: "Photo",
-                dateSeconds = if (takenMs > 0) takenMs / 1000 else addedSeconds,
+                name = fileName,
+                dateSeconds = dated.seconds,
                 albumKey = "device:" + (cursor.getString(bucketId) ?: "unknown"),
                 albumName = withStorageLabel(cursor.getString(bucketName)?.ifBlank { null } ?: "Other",
                     if (data >= 0) cursor.getString(data) else rawPath),
@@ -246,8 +250,9 @@ fun loadPhotos(
                 relativePath = relative,
                 volume = if (volume >= 0) cursor.getString(volume).orEmpty() else "",
                 addedSeconds = addedSeconds,
-                takenSeconds = if (takenMs > 0) takenMs / 1000 else addedSeconds,
-                sizeBytes = cursor.getLong(size)
+                takenSeconds = dated.seconds,
+                sizeBytes = cursor.getLong(size),
+                dayOnly = dated.dayOnly
             )
         }
     }
@@ -280,11 +285,13 @@ fun loadPhotos(
                 val folder = normalizeFolder(relative)
                 if (folder in hiddenPaths) continue
                 val mediaId = cursor.getLong(id)
+                val fileName = cursor.getString(name) ?: "Video"
+                val dated = DateGuess.resolve(cursor.getLong(taken) / 1000, fileName, cursor.getLong(added))
                 result += GalleryPhoto(
                     key = "ms:video:$mediaId",
                     uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, mediaId),
-                    name = cursor.getString(name) ?: "Video",
-                    dateSeconds = cursor.getLong(added),
+                    name = fileName,
+                    dateSeconds = dated.seconds,
                     albumKey = "device:" + (cursor.getString(bucketId) ?: "unknown"),
                     albumName = withStorageLabel(cursor.getString(bucketName)?.ifBlank { null } ?: "Other",
                         if (data >= 0) cursor.getString(data) else rawPath),
@@ -295,8 +302,9 @@ fun loadPhotos(
                     relativePath = relative,
                     volume = if (volume >= 0) cursor.getString(volume).orEmpty() else "",
                     addedSeconds = cursor.getLong(added),
-                    takenSeconds = cursor.getLong(taken).let { if (it > 0) it / 1000 else cursor.getLong(added) },
-                    sizeBytes = cursor.getLong(size)
+                    takenSeconds = dated.seconds,
+                    sizeBytes = cursor.getLong(size),
+                    dayOnly = dated.dayOnly
                 )
             }
         }
@@ -497,10 +505,12 @@ object LumoraOnlyFolders {
                 val ext = file.extension.lowercase()
                 val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: return@mapNotNull null
                 if (!mime.startsWith("image/") && !mime.startsWith("video/")) return@mapNotNull null
-                GalleryPhoto("file:${file.absolutePath}", Uri.fromFile(file), file.name, file.lastModified() / 1000,
+                val modified = file.lastModified() / 1000
+                val dated = DateGuess.resolve(0L, file.name, modified)
+                GalleryPhoto("file:${file.absolutePath}", Uri.fromFile(file), file.name, dated.seconds,
                     folder.key, folder.name, normalizeFolder(folder.folderPath), mime.startsWith("video/"), mime,
                     relativePath = folder.folderPath.trim('/'),
-                    takenSeconds = DateGuess.fromName(file.name) ?: 0L, sizeBytes = file.length())
+                    addedSeconds = modified, takenSeconds = dated.seconds, sizeBytes = file.length(), dayOnly = dated.dayOnly)
             }
         }
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
@@ -517,10 +527,12 @@ object LumoraOnlyFolders {
                     val documentId = cursor.getString(0)
                     val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
                     val docName = cursor.getString(1) ?: "Photo"
-                    result += GalleryPhoto("doc:$uri", uri, docName, cursor.getLong(3) / 1000,
+                    val modified = cursor.getLong(3) / 1000
+                    val dated = DateGuess.resolve(0L, docName, modified)
+                    result += GalleryPhoto("doc:$uri", uri, docName, dated.seconds,
                         folder.key, folder.name, normalizeFolder(folder.folderPath), mime.startsWith("video/"), mime,
                         relativePath = folder.folderPath.trim('/'),
-                        takenSeconds = DateGuess.fromName(docName) ?: 0L, sizeBytes = cursor.getLong(4))
+                        addedSeconds = modified, takenSeconds = dated.seconds, sizeBytes = cursor.getLong(4), dayOnly = dated.dayOnly)
                 }
             }
         } catch (_: Exception) {
