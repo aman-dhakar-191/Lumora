@@ -41,9 +41,35 @@ data class AgentItem(
     val isFavorite: Boolean,
     /** The media library's own date, which the search index uses to tell whether a file changed. */
     val indexDate: Long = dateSeconds,
+    /** When the file reached the phone (downloaded, received or copied), in epoch seconds; 0 when unknown. */
+    val addedSeconds: Long = 0L,
 ) {
     val isScreenshot: Boolean
         get() = relativePath.contains("screenshot", ignoreCase = true) || name.startsWith("Screenshot", ignoreCase = true)
+}
+
+/** The items in a date range, newest first, and how many more only reached the phone in it. */
+class DateRange<T>(val items: List<T>, val arrivedOnly: Int)
+
+/**
+ * Keeps [items] dated from [start] (inclusive) to [end] (exclusive), either by when they were taken
+ * or, with [byAdded], by when they reached the phone. A recording downloaded today can have been made
+ * weeks ago, so a search by taken date also counts what arrived in the range but was taken outside it.
+ */
+fun <T> inDateRange(
+    items: List<T>,
+    taken: (T) -> Long,
+    added: (T) -> Long,
+    start: Long?,
+    end: Long?,
+    byAdded: Boolean,
+): DateRange<T> {
+    fun arrived(item: T) = added(item).takeIf { it > 0 } ?: taken(item)
+    fun inRange(seconds: Long) = (start == null || seconds >= start) && (end == null || seconds < end)
+    if (byAdded) return DateRange(items.filter { inRange(arrived(it)) }.sortedByDescending { arrived(it) }, 0)
+    val matches = items.filter { inRange(taken(it)) }
+    val others = if (start == null && end == null) 0 else items.count { !inRange(taken(it)) && inRange(arrived(it)) }
+    return DateRange(matches, others)
 }
 
 /**
@@ -145,6 +171,7 @@ object AgentMedia {
                     albumKey = "device:" + (c.getString(iBucket) ?: "unknown"),
                     isFavorite = iFav >= 0 && c.getInt(iFav) == 1,
                     indexDate = if (taken > 0) taken / 1000 else added,
+                    addedSeconds = added,
                 )
             }
         }

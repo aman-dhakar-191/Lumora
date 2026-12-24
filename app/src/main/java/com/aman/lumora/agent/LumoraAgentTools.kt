@@ -61,6 +61,11 @@ class LumoraAgentTools : AgentToolService() {
         .put("id", item.id)
         .put("name", item.name)
         .put("taken", localTime(item.dateSeconds))
+        .apply {
+            // Only worth saying when it reached the phone on another day than it was taken.
+            val added = localTime(item.addedSeconds)
+            if (added.isNotEmpty() && added.take(10) != localTime(item.dateSeconds).take(10)) put("added", added)
+        }
         .put("kind", if (item.isVideo) "video" else if (item.isScreenshot) "screenshot" else "photo")
         .put("album", item.albumName)
         .put("sizeMB", Math.round(item.sizeBytes / 104857.6) / 10.0)
@@ -129,10 +134,14 @@ class LumoraAgentTools : AgentToolService() {
         description = "Finds photos and videos, newest first, by date range, album, kind, favourites, place (where they " +
             "were taken) and words in the photo (like a Wi-Fi password or a receipt). Returns total matches, counts by " +
             "month, and up to `limit` items with id, name, time taken, album and size. Place and text search only " +
-            "cover photos Lumora has checked so far; the result says how many.",
+            "cover photos Lumora has checked so far; the result says how many. from and to use the day it was taken; " +
+            "for something downloaded or received on a day use by=added. Hidden and private albums are never " +
+            "included, so totals can be lower than the app shows.",
         inputSchema = schema {
             string("from", "First day, like 2026-11-01 (local time)")
             string("to", "Last day, like 2026-11-30 (local time)")
+            string("by", "Which date from and to mean: taken (default, when it was shot or recorded) or added " +
+                "(when it reached the phone; use it for things downloaded, received or copied on a day)")
             string("album", "Album name (phone album like Camera or WhatsApp Images, or a Lumora album), or an album id from list_albums")
             string("kind", "photos, videos, screenshots or all (default all)")
             boolean("favourites", "Only favourites")
@@ -150,13 +159,10 @@ class LumoraAgentTools : AgentToolService() {
         var items = AgentMedia.all(this, library)
         val from = parseDate(args.optString("from"), "from")
         val to = parseDate(args.optString("to"), "to")
-        if (from != null) {
-            val start = from.atStartOfDay(zone).toEpochSecond()
-            items = items.filter { it.dateSeconds >= start }
-        }
-        if (to != null) {
-            val end = to.plusDays(1).atStartOfDay(zone).toEpochSecond()
-            items = items.filter { it.dateSeconds < end }
+        val byAdded = when (args.optString("by").trim().lowercase().ifEmpty { "taken" }) {
+            "taken" -> false
+            "added" -> true
+            else -> throw IllegalArgumentException("by must be taken or added")
         }
         when (args.optString("kind").trim().lowercase().ifEmpty { "all" }) {
             "photos", "photo" -> items = items.filter { !it.isVideo && !it.isScreenshot }
@@ -179,6 +185,15 @@ class LumoraAgentTools : AgentToolService() {
         }
         val notes = JSONArray()
         var checked: JSONObject? = null
+
+        val range = inDateRange(items, { it.dateSeconds }, { it.addedSeconds },
+            from?.atStartOfDay(zone)?.toEpochSecond(), to?.plusDays(1)?.atStartOfDay(zone)?.toEpochSecond(), byAdded)
+        items = range.items
+        if (range.arrivedOnly > 0) {
+            notes.put("${range.arrivedOnly} more reached the phone in these days (downloaded, received or copied) " +
+                "but were taken on other days. Search again with by=added to see them.")
+        }
+        fun dateOf(item: AgentItem) = if (byAdded && item.addedSeconds > 0) item.addedSeconds else item.dateSeconds
 
         val placeArg = args.optString("place").trim()
         val nearArg = args.optString("near").trim()
@@ -223,7 +238,8 @@ class LumoraAgentTools : AgentToolService() {
         val limit = args.optInt("limit", 20).coerceIn(1, 100)
         val offset = args.optInt("offset", 0).coerceAtLeast(0)
         val months = items.groupingBy {
-            if (it.dateSeconds <= 0) "unknown" else Instant.ofEpochSecond(it.dateSeconds).atZone(zone).let { d -> "%04d-%02d".format(d.year, d.monthValue) }
+            val seconds = dateOf(it)
+            if (seconds <= 0) "unknown" else Instant.ofEpochSecond(seconds).atZone(zone).let { d -> "%04d-%02d".format(d.year, d.monthValue) }
         }.eachCount()
         val out = JSONArray()
         items.drop(offset).take(limit).forEach { item ->
@@ -235,7 +251,7 @@ class LumoraAgentTools : AgentToolService() {
             .put("offset", offset)
             .put("byMonth", JSONObject(months.toSortedMap(compareByDescending { it }) as Map<*, *>))
             .apply {
-                if (items.isNotEmpty()) put("newest", localTime(items.first().dateSeconds)).put("oldest", localTime(items.last().dateSeconds))
+                if (items.isNotEmpty()) put("newest", localTime(dateOf(items.first()))).put("oldest", localTime(dateOf(items.last())))
                 checked?.let { put("search", it) }
                 if (notes.length() > 0) put("notes", notes)
             }
