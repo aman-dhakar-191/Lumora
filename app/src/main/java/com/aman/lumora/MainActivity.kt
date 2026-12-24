@@ -2621,9 +2621,9 @@ private fun SettingsScreen(
     }
 }
 
-/** A setting shown with its current value; tapping it opens the choices. */
+/** A setting shown with its current value; tapping it opens the choices or its own screen. */
 @Composable
-private fun SettingsValue(title: String, value: String, onClick: () -> Unit) {
+internal fun SettingsValue(title: String, value: String, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
         .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -2634,17 +2634,18 @@ private fun SettingsValue(title: String, value: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SettingsSwitch(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SettingsSwitch(title: String, subtitle: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange).padding(horizontal = 14.dp, vertical = 12.dp),
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, color = LumoraColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             Text(subtitle, color = LumoraColors.TextSecondary, fontSize = 12.sp)
         }
-        Switch(checked = checked, onCheckedChange = null)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
