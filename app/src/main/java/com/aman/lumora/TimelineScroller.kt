@@ -61,16 +61,15 @@ interface TimelineSource {
     fun label(): String? = null
     /** Points to draw down the side while dragging, each with its place from 0 to 1. */
     fun marks(): List<Pair<Float, TimelineMark>> = emptyList()
-    /** Set when a drag moves in whole days or years instead of smoothly. */
+    /** Set when a drag jumps a year at a time instead of moving smoothly. */
     fun stepper(): TimelineStepper? = null
 }
 
 /**
- * The stops of a drag that moves by day or year. With [relative] each stop takes a fixed stretch of
- * finger travel; otherwise the finger points at a place on the list and the stop there is shown.
+ * The stops of a drag that moves by year. The finger points at a place on the list and the stop
+ * there is shown.
  */
 class TimelineStepper(
-    val relative: Boolean,
     val count: Int,
     val current: () -> Int,
     val label: (Int) -> String,
@@ -78,7 +77,7 @@ class TimelineStepper(
     val scrollTo: suspend (Int) -> Unit
 )
 
-/** The app-wide choice of what the scroll dot moves by. */
+/** The app-wide choice of what the scroll handle shows while dragged. */
 object ScrollStepSetting {
     private const val PREFS = "lumora_settings"
     private const val KEY = "scroll_step"
@@ -102,7 +101,7 @@ class TimelineLabels(
     val at: (Int) -> String,
     val marks: () -> List<TimelineMark>,
     val step: ScrollStep = ScrollStep.Month,
-    /** The photos a drag stops at, when [step] is by date or year. */
+    /** The photos a drag stops at, when [step] is by year. */
     val stops: (() -> List<Int>)? = null
 )
 
@@ -126,8 +125,9 @@ fun <T> rememberTimelineLabels(items: List<T>, sort: GridSort?, accessors: GridS
                     },
                     marks = { TimelineMarks.dates(items.size, seconds) },
                     step = step,
-                    stops = if (step == ScrollStep.Month) null
-                        else ({ TimelineMarks.stops(items.size, seconds, byYear = step == ScrollStep.Year) })
+                    // Days and months move smoothly, so the handle stays under the finger.
+                    stops = if (step != ScrollStep.Year) null
+                        else ({ TimelineMarks.stops(items.size, seconds, byYear = true) })
                 )
             }
             sort.field == SortField.Name -> TimelineLabels(
@@ -211,14 +211,12 @@ private class PhotoGridSource(
     override fun stepper(): TimelineStepper? {
         val words = labels ?: return null
         val starts = words.stops?.invoke().orEmpty()
-        // A list inside one year has nothing to jump between, so the dot moves smoothly.
-        if (starts.isEmpty() || (words.step == ScrollStep.Year && starts.size < 2)) return null
+        // A list inside one year has nothing to jump between, so it moves smoothly.
+        if (starts.size < 2) return null
         val model = model() ?: return null
-        val stops = TimelineMarks.reachable(starts, counts.sum(), model.columns,
-            split = words.step == ScrollStep.Date, aligned = headers)
+        val stops = TimelineMarks.withEnd(starts, counts.sum(), model.columns, aligned = headers)
         val range = range(model).coerceAtLeast(1f)
         return TimelineStepper(
-            relative = words.step == ScrollStep.Date,
             count = stops.size,
             current = {
                 val item = model.itemAtIndex(grid.firstVisibleItemIndex)
@@ -356,9 +354,8 @@ fun BoxScope.TimelineScroller(source: TimelineSource, area: TimelineThumbArea? =
     // Set for the length of a drag that moves by date or year.
     var stepper by remember(source) { mutableStateOf<TimelineStepper?>(null) }
     var stop by remember(source) { mutableIntStateOf(0) }
-    val stopTravel = with(LocalDensity.current) { 14.dp.toPx() }
-    // Moving by date is slower than the finger, so the pill stays where the list really is.
-    fun thumbTop() = ((if (dragging && stepper?.relative != true) finger else source.fraction) * (height - thumbPx).coerceAtLeast(0f))
+    // Held, the pill is wherever the finger is, and the list follows it.
+    fun thumbTop() = (if (dragging) finger else source.fraction) * (height - thumbPx).coerceAtLeast(0f)
     LaunchedEffect(dragging, source) {
         if (!dragging) return@LaunchedEffect
         val steps = stepper
@@ -394,10 +391,8 @@ fun BoxScope.TimelineScroller(source: TimelineSource, area: TimelineThumbArea? =
                             down.consume()
                             finger = source.fraction
                             val steps = source.stepper()
-                            val from = steps?.current() ?: 0
-                            var travelled = 0f
                             stepper = steps
-                            stop = from
+                            stop = steps?.current() ?: 0
                             dragging = true
                             try {
                                 while (true) {
@@ -408,9 +403,7 @@ fun BoxScope.TimelineScroller(source: TimelineSource, area: TimelineThumbArea? =
                                     val moved = change.positionChange().y
                                     finger = (finger + moved / span).coerceIn(0f, 1f)
                                     if (steps != null && moved != 0f) {
-                                        travelled += moved
-                                        stop = if (steps.relative) (from + (travelled / stopTravel).roundToInt()).coerceIn(0, steps.count - 1)
-                                            else (0 until steps.count).lastOrNull { steps.fractionOf(it) <= finger } ?: 0
+                                        stop = (0 until steps.count).lastOrNull { steps.fractionOf(it) <= finger } ?: 0
                                     }
                                     event.changes.forEach { it.consume() }
                                 }
