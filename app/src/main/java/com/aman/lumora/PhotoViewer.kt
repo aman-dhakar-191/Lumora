@@ -38,7 +38,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.RestoreFromTrash
@@ -220,8 +219,8 @@ fun <T> MediaViewer(
     locator: ThumbnailLocator? = null,
     animate: Boolean = true,
     onShare: ((T) -> Unit)? = null,
-    onMemoryBook: ((T) -> Unit)? = null,
-    canMemoryBook: (T) -> Boolean = { true },
+    /** A button only some builds have, after Share. */
+    extraAction: (T) -> ViewerAction? = { null },
     onMoveOut: ((T) -> Unit)? = null,
     onSetCover: ((T) -> Unit)? = null,
     canSetCover: (T) -> Boolean = { true },
@@ -561,7 +560,7 @@ fun <T> MediaViewer(
             // Actions sit in a bar of their own at the bottom, with a solid background behind them.
             val actions = buildList {
                 if (onShare != null) add(ViewerAction(Icons.Rounded.Share, "Share", "Share photo") { onShare(current) })
-                if (onMemoryBook != null && canMemoryBook(current)) add(ViewerAction(Icons.Rounded.AutoStories, "MemoryBook", "Add to MemoryBook") { onMemoryBook(current) })
+                extraAction(current)?.let { add(it) }
                 if (onSetCover != null && canSetCover(current)) add(ViewerAction(Icons.Rounded.Wallpaper, "Cover", "Set as album cover") { onSetCover(current) })
                 if (onMoveOut != null) add(ViewerAction(Icons.Rounded.LockOpen, "Move out", "Move out of Private Space") { onMoveOut(current) })
                 if (onRestore != null) add(ViewerAction(Icons.Rounded.RestoreFromTrash, "Restore", "Restore") { onRestore(current) })
@@ -605,7 +604,7 @@ fun <T> MediaViewer(
 }
 
 /** One button in the viewer's bottom bar. */
-private class ViewerAction(val icon: ImageVector, val label: String, val description: String, val onClick: () -> Unit)
+class ViewerAction(val icon: ImageVector, val label: String, val description: String, val onClick: () -> Unit)
 
 /** The viewer's bottom bar: dark and nearly solid, so its icons read on any photo. */
 private val ViewerBarColor = Color(0xE6101218)
@@ -665,14 +664,7 @@ fun PhotoViewer(
             }
             place
         }),
-        onMemoryBook = if (!canShare || onRestore != null) null else ({ photo ->
-            context.startActivity(Intent(Intent.ACTION_SEND).setClassName(context,
-                "com.aman.lumora.memorybook.MemoryBookShareActivity")
-                .setType(photo.mimeType).putExtra(Intent.EXTRA_STREAM, photo.uri)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-        }),
-        // Only gallery photos: Private Space (file) and hidden albums (folder access) never go to MemoryBook.
-        canMemoryBook = { it.uri.authority == "media" && !it.isVideo && it.mimeType.startsWith("image/") },
+        extraAction = { photo -> if (!canShare || onRestore != null) null else galleryViewerAction(context, photo) },
         onShare = if (!canShare) null else ({ photo ->
             val share = Intent(Intent.ACTION_SEND).apply {
                         type = photo.mimeType
@@ -683,11 +675,7 @@ fun PhotoViewer(
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
             val chooser = Intent.createChooser(share, "Share photo")
-            // Android's share menu leaves out Lumora's own "MemoryBook album" when Lumora opens it, so add it first.
-            if (photo.uri.scheme != "file" && photo.mimeType.startsWith("image/")) {
-                chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(Intent(share).setClassName(context,
-                    "com.aman.lumora.memorybook.MemoryBookShareActivity")))
-            }
+            if (photo.uri.scheme != "file" && photo.mimeType.startsWith("image/")) addShareTargets(context, chooser, share)
             context.startActivity(chooser)
         }),
         onClose = onClose

@@ -1,4 +1,4 @@
-package com.aman.lumora.agent
+package com.aman.lumora
 
 import android.content.Context
 import android.location.Address

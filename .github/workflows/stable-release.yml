@@ -1,0 +1,142 @@
+name: Stable release
+
+# Builds the Stable Lumora (no MemoryBook, no AI agents, app id com.aman.lumora.stable) from an Insider release
+# that already exists, and publishes it as stable-vX.Y.Z with the same version number. Run it only when that
+# Insider version has been chosen for Stable.
+# It is published as a pre-release and never as "latest", so whatever follows Lumora's latest release (the
+# private app store's Insider entry) keeps getting the Insider APK. Stable is followed by its stable-v tags.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Insider version to build Stable from, e.g. 1.2.3 (empty = latest Insider release)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  stable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Resolve version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_VERSION" ]; then
+            V="${INPUT_VERSION#v}"
+          else
+            V="$(git ls-remote --tags --refs "$REPO_URL" 'v*' | sed -n 's#.*refs/tags/v##p' \
+              | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+          fi
+          if ! [[ "$V" =~ ^[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,2}$ ]]; then
+            echo "::error::Version must look like 1.2.3 (each part 0-99), got '$V'"; exit 1
+          fi
+          if ! git ls-remote --exit-code --tags "$REPO_URL" "refs/tags/v$V" > /dev/null; then
+            echo "::error::v$V has not been released. Stable is only built from a released Insider version."; exit 1
+          fi
+          if git ls-remote --exit-code --tags "$REPO_URL" "refs/tags/stable-v$V" > /dev/null; then
+            echo "::error::stable-v$V already exists."; exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Building Stable $V from v$V"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ steps.version.outputs.version }}
+
+      - name: Check this version has a Stable build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if ! grep -q 'create("stable")' app/build.gradle.kts; then
+            echo "::error::v$VERSION is older than the Stable build; choose a newer Insider version."; exit 1
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Prepare Android SDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$SDK/cmdline-tools" -name sdkmanager -type f | sort | tail -1)"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Decode signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::KEYSTORE_BASE64 secret is missing."; exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/lumora-release.jks"
+          echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/lumora-release.jks" >> "$GITHUB_ENV"
+
+      - name: Build signed Stable APK
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gradle --no-daemon :app:testStableDebugUnitTest :app:assembleStableRelease -PappVersionName="$VERSION" --stacktrace
+
+      - name: Verify signature, contents and checksum
+        id: apk
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          APK="Lumora-stable-$VERSION.apk"
+          cp app/build/outputs/apk/stable/release/app-stable-release.apk "$APK"
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          "$BT/apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/apk-signature.txt"
+          grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" "$RUNNER_TEMP/apk-signature.txt"
+          scripts/check-stable-build.sh "$APK"
+          sha256sum "$APK" > "$APK.sha256"
+          echo "file=$APK" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: stable-v${{ steps.version.outputs.version }}
+          name: Lumora Stable v${{ steps.version.outputs.version }}
+          target_commitish: ${{ steps.apk.outputs.commit }}
+          prerelease: true
+          make_latest: "false"
+          files: |
+            ${{ steps.apk.outputs.file }}
+            ${{ steps.apk.outputs.file }}.sha256
+          body: |
+            Lumora ${{ steps.version.outputs.version }}: a private photo gallery that keeps your photos on your phone.
+
+            - For Android 8.0 and newer.
+            - SHA-256 checksum attached.
+
+      - name: Refresh Private App Store index
+        env:
+          STORE_DISPATCH_TOKEN: ${{ secrets.STORE_DISPATCH_TOKEN }}
+          GH_TOKEN: ${{ secrets.STORE_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "${STORE_DISPATCH_TOKEN:-}" ]; then
+            echo "::notice::STORE_DISPATCH_TOKEN is not configured; the store index will refresh on its 15-minute schedule."
+            exit 0
+          fi
+          gh api repos/aman-dhakar-191/private-app-store/dispatches -f event_type=app-released

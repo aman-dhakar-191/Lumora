@@ -12,6 +12,25 @@ You can supply an exact version instead. Releases use Git tags `vX.Y.Z`; pushing
 
 Android `versionCode` is packed as `major * 10000 + minor * 100 + patch`. Each version component must stay below 100. This keeps versionCode increasing for every valid SemVer bump.
 
+## Insider and Stable
+
+Lumora is built two ways from the same code:
+
+| | Insider | Stable |
+| --- | --- | --- |
+| App id | `com.aman.lumora` | `com.aman.lumora.stable` |
+| Contents | everything | the gallery and Private Space, without MemoryBook or AI agents |
+| Tags | `vX.Y.Z` | `stable-vX.Y.Z` |
+| Workflow | Release | Stable release |
+
+The two install side by side and are signed with the same key. Code only Insider has lives in `app/src/insider`
+(with its dependencies declared as `insiderImplementation`); `app/src/stable` holds empty counterparts.
+`scripts/check-stable-build.sh` fails a Stable APK that contains any of it, in CI and in the release.
+
+**Stable release** takes an Insider version that is already released, builds that tag, and publishes it under the
+same number. Run it only when that version has been chosen for Stable. It is published as a pre-release so it never
+becomes the repository's latest release, which is what Insider updates follow.
+
 ## Required GitHub Actions secrets
 
 Configure these under **Settings → Secrets and variables → Actions**:
@@ -30,4 +49,4 @@ The same signing key must be used for every Lumora release. Never commit the key
 
 The release workflow runs unit tests, builds a signed universal APK, verifies its APK signature, calculates SHA-256, and publishes the APK plus checksum to GitHub Releases. On successful release it sends the `app-released` repository dispatch to the Private App Store when `STORE_DISPATCH_TOKEN` is configured.
 
-Lumora is registered in `aman-dhakar-191/private-app-store/catalog.json` with package `com.aman.lumora` and minimum SDK 26. The store's index workflow was triggered by that catalog update.
+Lumora Insider is registered in `aman-dhakar-191/private-app-store/catalog.json` with package `com.aman.lumora` and minimum SDK 26. The store's index workflow was triggered by that catalog update.

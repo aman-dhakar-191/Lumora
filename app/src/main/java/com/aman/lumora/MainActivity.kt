@@ -1,7 +1,5 @@
 package com.aman.lumora
 
-import com.aman.lumora.agent.agentSettingsItems
-import com.aman.lumora.memorybook.memoryBookSettingsItems
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
@@ -410,16 +408,9 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
         // Nothing about an album that went into Private Space stays in the gallery's settings.
         setAlbumCover(album.key, null)
     }
-    // An AI agent changed Lumora's albums (Settings > AI agents): reload them so the app doesn't save over the change.
+    // Something outside this screen may change Lumora's albums: reload them so the app doesn't save over the change.
     LaunchedEffect(Unit) {
-        com.aman.lumora.agent.syncAgentSchedule(context)
-        var seen = com.aman.lumora.agent.LibraryChanges.version.value
-        com.aman.lumora.agent.LibraryChanges.version.collect { v ->
-            if (v != seen) {
-                seen = v
-                library = withContext(Dispatchers.IO) { libraryStore.load() }
-            }
-        }
+        watchOutsideChanges(context) { library = withContext(Dispatchers.IO) { libraryStore.load() } }
     }
     LaunchedEffect(sharedUris) {
         if (sharedUris.isEmpty()) return@LaunchedEffect
@@ -1883,7 +1874,7 @@ private fun SelectionActions(
 
 /**
  * Shares gallery photos and videos through Android's share menu. Only gallery items reach here: Private Space has its own
- * screen. Lumora's own "MemoryBook album" is put first for photos, since Android leaves it out when Lumora opens the menu.
+ * screen.
  */
 private fun shareGalleryItems(context: android.content.Context, items: List<GalleryPhoto>) {
     val uris = ArrayList(items.map { it.uri })
@@ -1906,8 +1897,7 @@ private fun shareGalleryItems(context: android.content.Context, items: List<Gall
     }
     val chooser = android.content.Intent.createChooser(share, if (items.size == 1) "Share" else "Share ${items.size} items")
     if (items.all { it.mimeType.startsWith("image/") && it.uri.scheme != "file" }) {
-        chooser.putExtra(android.content.Intent.EXTRA_INITIAL_INTENTS, arrayOf(android.content.Intent(share)
-            .setClassName(context, "com.aman.lumora.memorybook.MemoryBookShareActivity")))
+        addShareTargets(context, chooser, share)
     }
     runCatching { context.startActivity(chooser) }
         .onFailure { android.widget.Toast.makeText(context, "No app can share these.", android.widget.Toast.LENGTH_SHORT).show() }
@@ -2560,8 +2550,7 @@ private fun SettingsScreen(
                 Switch(checked = secureScreenshots, onCheckedChange = null)
             }
         }
-        agentSettingsItems { SectionLabel(it, Modifier.padding(top = 12.dp)) }
-        memoryBookSettingsItems { SectionLabel(it, Modifier.padding(top = 12.dp)) }
+        channelSettingsItems { SectionLabel(it, Modifier.padding(top = 12.dp)) }
         item { SectionLabel("Hidden albums", Modifier.padding(top = 12.dp)) }
         if (lumoraOnly.isEmpty()) {
             item {

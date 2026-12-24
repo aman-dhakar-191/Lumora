@@ -34,12 +34,25 @@ jobs:
         with:
           gradle-version: "8.13"
       - name: Unit tests
-        run: gradle :app:testDebugUnitTest
-      - name: Assemble debug APK
+        run: gradle :app:testInsiderDebugUnitTest :app:testStableDebugUnitTest
+      - name: Assemble debug APKs
         run: gradle :app:assembleDebug
-      - name: Upload debug APK
+      - name: Check the Stable APK has no MemoryBook or AI agents
+        run: scripts/check-stable-build.sh app/build/outputs/apk/stable/debug/app-stable-debug.apk
+      - name: Upload debug APKs
         uses: actions/upload-artifact@v4
         with:
           name: lumora-debug
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/*/debug/*.apk
           if-no-files-found: error
+      - name: Temporary dependency report
+        run: |
+          for c in insiderReleaseRuntimeClasspath stableReleaseRuntimeClasspath; do
+            echo "=== $c"
+            gradle -q :app:dependencies --configuration "$c" | grep -oE '(androidx|org\.jetbrains)[a-z.0-9-]*:[a-z0-9._-]+(:[0-9a-zA-Z.-]+)?( -> [0-9a-zA-Z.-]+)?' \
+              | awk -F'[: ]' '{v=$3; if ($0 ~ / -> /) {n=split($0,p," -> "); v=p[2]} if (v!="") print $1":"$2" "v}' | sort -u
+          done
+      - name: Temporary minified Stable build
+        run: |
+          gradle :app:assembleStableRelease
+          scripts/check-stable-build.sh app/build/outputs/apk/stable/release/app-stable-release-unsigned.apk
