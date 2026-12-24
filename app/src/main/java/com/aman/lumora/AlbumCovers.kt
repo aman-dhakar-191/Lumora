@@ -88,14 +88,7 @@ fun <T> CoverPickerScreen(
     Box(Modifier.fillMaxSize().background(LumoraColors.Background)
         .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) { Icon(Icons.Rounded.ArrowBack, "Back", tint = LumoraColors.TextPrimary) }
-                Column(Modifier.weight(1f)) {
-                    Text("Choose cover", color = LumoraColors.TextPrimary, fontSize = 22.sp, fontFamily = TitleFont,
-                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(albumName, color = LumoraColors.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+            PickerTopBar("Choose cover", albumName, onBack = onClose) {
                 if (chosen) TextButton(onClick = onUseDefault) {
                     Icon(Icons.Rounded.Restore, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Default")
                 }

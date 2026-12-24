@@ -1737,12 +1737,12 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
                     else "Only the album is removed. Its ${album.items.size} photos stay on your phone and in Photos.")
             },
             confirmButton = {
-                TextButton(onClick = {
+                DangerButton("Delete album") {
                     updateLibrary { it.deleteAlbum(album.id) }
                     pinned.remove(album.key); preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
                     if (openAlbumKey == album.key) openAlbumKey = null
                     deleteAlbum = null
-                }) { Text("Delete album", color = LumoraColors.Danger) }
+                }
             },
             dismissButton = { TextButton(onClick = { deleteAlbum = null }) { Text("Cancel") } }
         )
@@ -1753,14 +1753,14 @@ private fun LumoraApp(sharedUris: List<Uri> = emptyList(), onShareDone: () -> Un
             title = { Text("Remove \"Picked\"?") },
             text = { Text("Only the album is removed from Lumora. No photo or video is deleted from your phone.") },
             confirmButton = {
-                TextButton(onClick = {
+                DangerButton("Remove album") {
                     removePickedAlbum = false
                     updateLibrary { it.copy(pickedMedia = emptyList()) }
                     pinned.remove("picked"); preferences.edit().putStringSet("pinned_album_ids", pinned.toSet()).apply()
                     setAlbumCover("picked", null)
                     if (openAlbumKey == "picked") openAlbumKey = null
                     scope.launch { refresh() }
-                }) { Text("Remove album", color = LumoraColors.Danger) }
+                }
             },
             dismissButton = { TextButton(onClick = { removePickedAlbum = false }) { Text("Cancel") } }
         )
