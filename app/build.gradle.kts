@@ -85,6 +85,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.biometric:biometric:1.1.0")
+    // biometric alone brings an old Fragment; both builds use the same newer one.
+    implementation("androidx.fragment:fragment:1.5.7")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
     // AI agents (Settings > AI agents, off by default)

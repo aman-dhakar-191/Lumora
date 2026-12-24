@@ -45,14 +45,11 @@ jobs:
           name: lumora-debug
           path: app/build/outputs/apk/*/debug/*.apk
           if-no-files-found: error
-      - name: Temporary dependency report
+      - name: Temporary check that the check fails on Insider
         run: |
-          for c in insiderReleaseRuntimeClasspath stableReleaseRuntimeClasspath; do
-            echo "=== $c"
-            gradle -q :app:dependencies --configuration "$c" | grep -oE '(androidx|org\.jetbrains)[a-z.0-9-]*:[a-z0-9._-]+(:[0-9a-zA-Z.-]+)?( -> [0-9a-zA-Z.-]+)?' \
-              | awk -F'[: ]' '{v=$3; if ($0 ~ / -> /) {n=split($0,p," -> "); v=p[2]} if (v!="") print $1":"$2" "v}' | sort -u
-          done
-      - name: Temporary minified Stable build
+          if scripts/check-stable-build.sh app/build/outputs/apk/insider/debug/app-insider-debug.apk; then exit 1; fi
+      - name: Temporary emulator smoke test of the minified Stable build
         run: |
           gradle :app:assembleStableRelease
           scripts/check-stable-build.sh app/build/outputs/apk/stable/release/app-stable-release-unsigned.apk
+          bash scripts/tmp-smoke.sh app/build/outputs/apk/stable/release/app-stable-release-unsigned.apk
