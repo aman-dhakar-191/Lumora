@@ -17,7 +17,7 @@ import java.util.Locale
 class GridTimeline(
     private val counts: IntArray,
     private val headers: Boolean,
-    private val columns: Int,
+    val columns: Int,
     private val rowPitch: Float,
     private val headerPitch: Float
 ) {
@@ -196,6 +196,38 @@ object TimelineMarks {
         }
         return stops
     }
+
+    /**
+     * The places a drag can stop: the [starts] of each day or year, and the end of the list.
+     * With [split], a long day also gets stops inside it, at most about [MOST_PER_DAY], so the dot
+     * can't get stuck on a day holding thousands of photos. [aligned] says each start begins a
+     * new row of [columns]; otherwise rows count from the top of the list.
+     */
+    fun reachable(starts: List<Int>, count: Int, columns: Int, split: Boolean, aligned: Boolean): List<Int> {
+        if (starts.isEmpty() || count <= 0) return starts
+        val stops = ArrayList<Int>(starts.size)
+        fun add(item: Int) {
+            val atRow = if (aligned) item else item - item % columns
+            if (stops.isEmpty() || atRow > stops.last()) stops += atRow
+        }
+        for (s in starts.indices) {
+            val start = starts[s]
+            val end = starts.getOrNull(s + 1) ?: count
+            // Starts are kept exactly, so their own date or year is the one shown.
+            if (stops.isEmpty() || start > stops.last()) stops += start
+            val rows = (end - start + columns - 1) / columns
+            if (split) {
+                val apart = maxOf(ROWS_APART, (rows + MOST_PER_DAY - 1) / MOST_PER_DAY)
+                var row = apart
+                while (row < rows) { add(start + row * columns); row += apart }
+            }
+            if (s == starts.lastIndex) add(start + (rows - 1).coerceAtLeast(0) * columns)
+        }
+        return stops
+    }
+
+    private const val ROWS_APART = 4
+    private const val MOST_PER_DAY = 30
 
     fun letter(name: String): String =
         name.firstOrNull()?.let { if (it.isDigit()) "#" else it.uppercase() } ?: "#"

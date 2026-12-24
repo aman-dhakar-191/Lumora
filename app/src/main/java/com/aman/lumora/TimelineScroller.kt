@@ -210,9 +210,12 @@ private class PhotoGridSource(
 
     override fun stepper(): TimelineStepper? {
         val words = labels ?: return null
-        val stops = words.stops?.invoke().orEmpty()
-        if (stops.isEmpty()) return null
+        val starts = words.stops?.invoke().orEmpty()
+        // A list inside one year has nothing to jump between, so the dot moves smoothly.
+        if (starts.isEmpty() || (words.step == ScrollStep.Year && starts.size < 2)) return null
         val model = model() ?: return null
+        val stops = TimelineMarks.reachable(starts, counts.sum(), model.columns,
+            split = words.step == ScrollStep.Date, aligned = headers)
         val range = range(model).coerceAtLeast(1f)
         return TimelineStepper(
             relative = words.step == ScrollStep.Date,
