@@ -45,11 +45,3 @@ jobs:
           name: lumora-debug
           path: app/build/outputs/apk/*/debug/*.apk
           if-no-files-found: error
-      - name: Temporary check that the check fails on Insider
-        run: |
-          if scripts/check-stable-build.sh app/build/outputs/apk/insider/debug/app-insider-debug.apk; then exit 1; fi
-      - name: Temporary emulator smoke test of the minified Stable build
-        run: |
-          gradle :app:assembleStableRelease
-          scripts/check-stable-build.sh app/build/outputs/apk/stable/release/app-stable-release-unsigned.apk
-          bash scripts/tmp-smoke.sh app/build/outputs/apk/stable/release/app-stable-release-unsigned.apk
