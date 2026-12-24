@@ -131,7 +131,7 @@ class MemoryBookShareActivity : ComponentActivity() {
 
         // Fills the screen behind the status and navigation bars; content keeps clear of them and of the keyboard.
         Column(Modifier.fillMaxSize().background(LumoraColors.Background).systemBarsPadding().imePadding()) {
-            PickerTopBar("Add to MemoryBook", summary, Icons.Rounded.Close, "Close") { finish() }
+            PickerTopBar("Add to MemoryBook", summary, Icons.Rounded.Close, "Close", onBack = { finish() })
             when {
                 uris.isEmpty() -> StateMessage(Icons.Rounded.HideImage,
                     if (leftOut > 0) "Photos from Private Space and hidden albums can't be added to MemoryBook."
