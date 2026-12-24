@@ -248,3 +248,27 @@ fun FillTile(fraction: Float, modifier: Modifier = Modifier) {
         drawPath(path, water)
     }
 }
+
+/** Title bar for a full-screen picker or sub-screen: back (or close), the title and one line under it. */
+@Composable
+fun PickerTopBar(title: String, subtitle: String, icon: ImageVector = Icons.Rounded.ArrowBack, iconLabel: String = "Back",
+                 onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack) { Icon(icon, iconLabel, tint = LumoraColors.TextPrimary) }
+        Column(Modifier.weight(1f)) {
+            Text(title, color = LumoraColors.TextPrimary, fontSize = 22.sp, fontFamily = TitleFont,
+                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = LumoraColors.TextSecondary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        actions()
+    }
+}
+
+/** The confirm button of a dialog that deletes something: the one place Delete is a filled red button. */
+@Composable
+fun DangerButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Button(onClick = onClick, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = LumoraColors.Danger, contentColor = LumoraColors.Background)) {
+        Text(label, fontWeight = FontWeight.SemiBold)
+    }
+}

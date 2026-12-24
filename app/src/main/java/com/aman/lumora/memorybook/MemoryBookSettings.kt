@@ -53,10 +53,10 @@ private fun MemoryBookAccount() {
     ) {
         Column(Modifier.weight(1f)) {
             Text(if (email != null) "Signed in as $email" else "Add photos to MemoryBook albums",
-                color = LumoraColors.TextPrimary, fontWeight = FontWeight.Medium)
+                color = LumoraColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             Text(
                 error ?: "Share photos and pick \"MemoryBook album\" to add them as new pages, with when and where they were taken.",
-                color = if (error != null) LumoraColors.Danger else LumoraColors.TextMuted, fontSize = 12.sp,
+                color = if (error != null) LumoraColors.Danger else LumoraColors.TextSecondary, fontSize = 12.sp,
             )
         }
         if (email != null) {

@@ -899,13 +899,13 @@ private fun UnlockedPrivateSpace(
             title = { Text("Delete \"${album.name}\" from Hidden Space?") },
             text = { Text("This permanently deletes ${album.itemCount} unencrypted files stored by Lumora. Any originals that were not removed during the move are unaffected.") },
             confirmButton = {
-                TextButton(onClick = {
+                DangerButton("Delete for good") {
                     deleteHiddenTarget = null
                     scope.launch {
                         withContext(Dispatchers.IO) { hiddenStore.deleteAlbum(album.id) }
                         reload()
                     }
-                }) { Text("Delete for good", color = LumoraColors.Danger) }
+                }
             },
             dismissButton = { TextButton(onClick = { deleteHiddenTarget = null }) { Text("Cancel") } }
         )
@@ -955,10 +955,10 @@ private fun UnlockedPrivateSpace(
                     "To keep them, move the album out of Private Space instead.")
             },
             confirmButton = {
-                TextButton(onClick = {
+                DangerButton("Delete ${itemsCount(album.itemCount)} for good") {
                     deleteTarget = null
                     scope.launch { withContext(Dispatchers.IO) { store.deleteAlbum(album.id) }; reload() }
-                }) { Text("Delete ${itemsCount(album.itemCount)} for good", color = LumoraColors.Danger) }
+                }
             },
             dismissButton = {
                 Row {
