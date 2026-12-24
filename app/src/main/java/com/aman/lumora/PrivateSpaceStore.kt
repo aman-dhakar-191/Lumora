@@ -130,26 +130,40 @@ class PrivateSpaceStore(private val context: Context, private val wrapper: KeyWr
         items(albumId).sortedWith(compareByDescending<Item> { it.dateSeconds }.thenBy { it.name.lowercase() })
 
     /**
-     * Older private albums didn't record when each item was taken. Works it out once from the
-     * file name (IMG_20231201_123456 and the like) or, failing that, from the photo's EXIF or
-     * the video's own date, reading the encrypted file in memory only, and saves it in the index.
-     * Returns how many items got a date.
+     * Older private albums didn't record when each item was taken, and items added without a capture
+     * date were given the day they were copied to the phone. Works each one out once, from the file
+     * name (IMG_20231201_123456 and the like) or the photo's EXIF or the video's own date, reading
+     * the encrypted file in memory only, and saves it in the index. Returns how many dates changed.
      */
     @Synchronized
     fun fillMissingDates(albumId: String): Int {
-        val missing = items(albumId).filter { it.dateSeconds <= 0L }
-        if (missing.isEmpty()) return 0
-        val found = mutableMapOf<String, Long>()
-        missing.forEach { item ->
-            val date = DateGuess.fromName(item.name) ?: runCatching { dateFromContent(item) }.getOrNull()
-            if (date != null && date > 0) found[item.id] = date
-        }
-        if (found.isEmpty()) return 0
         val index = readIndex()
-        index.optJSONArray("albums").objects().firstOrNull { it.optString("id") == albumId }
-            ?.optJSONArray("photos").objects().forEach { entry -> found[entry.optString("id")]?.let { entry.put("date", it) } }
-        writeIndex(index)
-        return found.size
+        val entries = index.optJSONArray("albums").objects().firstOrNull { it.optString("id") == albumId }
+            ?.optJSONArray("photos").objects()
+        var changed = 0
+        var marked = false
+        entries.forEach { entry ->
+            val saved = entry.optLong("date")
+            if (saved > 0 && entry.optBoolean("dateChecked")) return@forEach
+            val item = itemFrom(albumId, entry) ?: return@forEach
+            fun own() = runCatching { dateFromContent(item) }.getOrNull()
+            val date = when {
+                saved <= 0L -> DateGuess.fromName(item.name) ?: own()
+                // The file's own date is the better one when it has one; otherwise the name's.
+                DateGuess.looksLikeCopyDate(saved, item.name) -> own() ?: DateGuess.fromName(item.name)
+                else -> null
+            }
+            if (date != null && date > 0 && date != saved) {
+                entry.put("date", date)
+                changed++
+            }
+            if (entry.optLong("date") > 0) {
+                entry.put("dateChecked", true)
+                marked = true
+            }
+        }
+        if (marked) writeIndex(index)
+        return changed
     }
 
     private fun dateFromContent(item: Item): Long? {

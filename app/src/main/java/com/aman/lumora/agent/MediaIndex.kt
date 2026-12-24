@@ -68,7 +68,7 @@ object MediaIndex {
     private var locGen = 0
     private var textGen = 0
 
-    private fun fp(item: AgentItem) = "${item.sizeBytes}:${item.dateSeconds}"
+    private fun fp(item: AgentItem) = "${item.sizeBytes}:${item.indexDate}"
 
     private fun file(context: Context) = File(context.applicationContext.filesDir, FILE)
 
