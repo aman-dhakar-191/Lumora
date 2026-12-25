@@ -236,8 +236,7 @@ object AgentActions {
         if (jid != null) intent.putExtra("jid", jid)
 
         val what = if (items.isEmpty()) "a message" else plural(items.size, if (items.all { !it.isVideo }) "photo" else "item")
-        val to = if (jid != null) " to +${jid.substringBefore('@')}" else ""
-        post(context, "Send $what on WhatsApp$to?",
+        post(context, AskWording.whatsApp(jid?.substringBefore('@'), what),
             "Tap to open WhatsApp with it ready. Nothing is sent until you tap Send there.", intent)
         return Outcome.AskedOnPhone(
             "Lumora put a notification on the phone. Tapping it opens WhatsApp with $what ready" +
