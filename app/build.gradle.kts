@@ -90,7 +90,7 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
     // AI agents (Settings > AI agents, off by default)
-    "insiderImplementation"("aman-dhakar-191:agent-tools-sdk:0.14.3@aar")
+    "insiderImplementation"("aman-dhakar-191:agent-tools-sdk:0.15.0@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")

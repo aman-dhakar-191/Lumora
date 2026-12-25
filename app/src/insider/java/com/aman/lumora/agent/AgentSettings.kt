@@ -2,7 +2,6 @@ package com.aman.lumora.agent
 
 import android.Manifest
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -22,6 +21,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.aman.lumora.SettingsSwitch
 import com.aman.lumora.SettingsValue
 import io.github.amandhakar.agenttools.AgentAccess
+import io.github.amandhakar.agenttools.AgentTools
 
 /** Called when Lumora starts: keeps the daily "on this day" and screenshot check scheduled while events are on. */
 fun syncAgentSchedule(context: Context) {
@@ -145,7 +145,7 @@ private fun AgentSettingsBody() {
                 prefs.wallpaper = it
             }
             SettingsValue("Agent apps and activity", if (allowed == 0) "None allowed" else "$allowed allowed") {
-                context.startActivity(Intent(context, AgentAccessScreenActivity::class.java))
+                AgentTools.openAccessSettings(context)
             }
         }
     }

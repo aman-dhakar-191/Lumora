@@ -31,8 +31,6 @@
                 android:value="Find and preview photos, make albums, share to WhatsApp or MemoryBook, clean up, favourites, wallpaper" />
         </service>
         <receiver android:name=".agent.AgentDailyReceiver" android:exported="false" />
-        <!-- Settings > AI agents > Agent apps and activity. -->
-        <activity android:name=".agent.AgentAccessScreenActivity" android:exported="false" />
         <activity
             android:name=".agent.AgentRequestActivity"
             android:exported="false"
