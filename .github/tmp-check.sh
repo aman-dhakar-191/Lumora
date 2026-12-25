@@ -18,7 +18,7 @@ for f in seed/*; do
   case $n in *.xml) d=shared_prefs;; *) d=files;; esac
   adb shell run-as $P cp /data/local/tmp/$n $d/$n
 done
-adb root >/dev/null; sleep 3; adb logcat -c
+adb root >/dev/null; sleep 3; adb shell settings put global hide_error_dialogs 1; adb shell am force-stop com.google.android.apps.nexuslauncher; sleep 5; adb logcat -c
 dump() { sleep 3; adb shell uiautomator dump /sdcard/u.xml >/dev/null; adb exec-out cat /sdcard/u.xml > seed/u.xml
   echo "== $1: $(grep -o 'text="[^"]\+"' seed/u.xml | sed 's/text=//' | head -30 | tr '\n' ' ')"; }
 tap() { python3 - "$1" <<'P' > seed/xy
@@ -38,4 +38,4 @@ adb shell screencap -p /sdcard/s.png; echo "screenshot bytes (small means blank)
 tap Export; sleep 4; dump "after Export"; adb shell input keyevent 4; sleep 2
 dump "back"; tap Clear; dump "after Clear"; tap "Clear activity"; dump "cleared"
 echo "== crashes:"; adb logcat -d -s AndroidRuntime:E | head -40
-echo "== activity files:"; adb shell run-as $P ls files
+echo "== activity files:"; adb shell run-as $P ls files no_backup no_backup/agent_tools_activity
