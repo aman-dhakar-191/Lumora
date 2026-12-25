@@ -13,6 +13,8 @@ import io.github.amandhakar.agenttools.AgentToolService
 import io.github.amandhakar.agenttools.AgentTools
 import io.github.amandhakar.agenttools.ToolResult
 import io.github.amandhakar.agenttools.schema
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -42,7 +44,9 @@ class LumoraAgentTools : AgentToolService() {
             "has already checked; results say how many, and index_photos checks more. photo_location gives a \"lat,lng\" " +
             "that Pinpoint's start_navigation takes as place_id. share_to_whatsapp takes a number from Contacts' " +
             "search_contacts. Ask the user in chat before move_to_trash, set_wallpaper, share_to_whatsapp or " +
-            "share_to_memorybook (name the MemoryBook album): the phone doesn't ask again for them, except that Android may ask to confirm Trash."
+            "share_to_memorybook (name the MemoryBook album). share_to_memorybook also asks on the phone and waits up to " +
+            "2 minutes for the answer; its reason heads that question, so fill it in. The phone doesn't ask again for " +
+            "move_to_trash or set_wallpaper, except that Android may ask to confirm Trash."
 
     override fun tools(): List<AgentTool> = listOf(
         findPhotos, listAlbums, photoDetails, previewPhotos, photoFile, videoFrames, videoClip, videoAudio, videoTranscript, onThisDay, photoLocation, findClutter, listTrash,
@@ -957,18 +961,16 @@ class LumoraAgentTools : AgentToolService() {
             "first, keeping when and where each was taken). With album_id (from list_memorybook_albums) Lumora uploads " +
             "them in the background and shows a notification when done; people the album is shared with will see the " +
             "pages. Without album_id it puts a notification on the phone that opens the share sheet instead. Get the " +
-            "user's OK in chat first, naming the album.",
+            "user's OK in chat first, naming the album. The phone then asks the user too, and nothing happens unless " +
+            "they say yes within 2 minutes.",
         inputSchema = schema {
             string("ids_csv", "Photo ids, separated by commas (at most 30)", required = true)
             string("album_id", "MemoryBook album id from list_memorybook_albums")
         },
         readOnly = false,
+        confirm = { args -> askMemoryBook(args) },
     ) { args ->
-        needMedia()
-        val wanted = args.optString("ids_csv").split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        require(wanted.isNotEmpty()) { "ids_csv is empty" }
-        require(wanted.size <= 30) { "At most 30 at once" }
-        val (found, missing) = resolve(wanted)
+        val (found, missing) = memoryBookItems(args)
         val photos = found.filter { !it.isVideo }
         if (photos.isEmpty()) return@AgentTool ToolResult.error("None of those ids are photos Lumora can see.")
         val albumId = args.optString("album_id").trim()
@@ -992,5 +994,30 @@ class LumoraAgentTools : AgentToolService() {
                 if (photos.size < found.size) put("videosLeftOut", found.size - photos.size)
                 if (prepared.size < photos.size) put("unreadable", photos.size - prepared.size)
             })
+    }
+
+    private fun memoryBookItems(args: JSONObject): Pair<List<AgentItem>, List<String>> {
+        needMedia()
+        val wanted = args.optString("ids_csv").split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        require(wanted.isNotEmpty()) { "ids_csv is empty" }
+        require(wanted.size <= 30) { "At most 30 at once" }
+        return resolve(wanted)
+    }
+
+    /**
+     * The question the phone asks before share_to_memorybook runs. It names the album, so it reads the album list;
+     * anything that would stop the upload is thrown here, and the user isn't asked for nothing.
+     */
+    private fun askMemoryBook(args: JSONObject): String {
+        val photos = memoryBookItems(args).first.count { !it.isVideo }
+        require(photos > 0) { "None of those ids are photos Lumora can see." }
+        val albumId = args.optString("album_id").trim()
+        if (albumId.isEmpty()) return AskWording.memoryBookPick(photos)
+        require(MemoryBook.signedInEmail() != null) { "Not signed in to MemoryBook. The user can sign in in Lumora's Settings > MemoryBook." }
+        val albums = requireNotNull(runBlocking { withTimeoutOrNull(10_000) { MemoryBook.albums() } }) { "Couldn't read MemoryBook albums" }
+        val album = requireNotNull(albums.firstOrNull { it.id == albumId }) {
+            "No MemoryBook album with id $albumId that this account can add to."
+        }
+        return AskWording.memoryBookAdd(album.title, photos)
     }
 }
