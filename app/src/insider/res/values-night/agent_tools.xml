@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="agent_tools_accent">#FFC5A6FF</color>
+    <color name="agent_tools_on_accent">#FF0F1118</color>
+</resources>

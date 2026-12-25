@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The SDK's Agent access screen, in Lumora's colours (light). It follows the phone's light or dark setting. -->
+    <color name="agent_tools_accent">#FF6A3FC8</color>
+    <color name="agent_tools_on_accent">#FFFFFFFF</color>
+    <!-- Lumora holds private photos, so no screenshots of what agents did. -->
+    <bool name="agent_tools_secure">true</bool>
+</resources>
