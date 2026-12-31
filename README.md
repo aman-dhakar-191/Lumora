@@ -26,9 +26,14 @@ Open the project in Android Studio with JDK 17 and allow Gradle sync. Build the 
 gradle :app:assembleDebug
 ```
 
+## PC backup (Insider only)
+
+Settings > PC backup copies photos and videos to a program on your own PC, sealed with a key from pairing.
+See [server/README.md](server/README.md).
+
 ## Signing and privacy
 
-Never commit keystores, passwords, or signing properties. Keep the existing signing key outside Git and expose it to release automation through protected repository secrets. Lumora does not upload or transmit photo content.
+Never commit keystores, passwords, or signing properties. Keep the existing signing key outside Git and expose it to release automation through protected repository secrets. Lumora sends photo content only where the owner sends it: sharing, MemoryBook and PC backup in the Insider build.
 
 ## Current scope
 
