@@ -1,0 +1,44 @@
+name: Temporary Windows installer check
+on:
+  push:
+    branches: ["feat/pc-backup-e2e"]
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Build the package
+        shell: bash
+        run: |
+          cd server && mkdir dist
+          go build -trimpath -ldflags "-s -w -H=windowsgui" -o dist/lumora-backup.exe .
+          cp windows/install.cmd windows/install.ps1 windows/uninstall.ps1 README.md dist/
+      - name: Install, check, uninstall
+        shell: powershell
+        run: |
+          cd server\dist
+          "" | powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+          Get-ScheduledTask -TaskName 'Lumora Backup' | Format-List TaskName, State
+          Get-NetFirewallRule -DisplayName 'Lumora Backup*' | Format-Table DisplayName, Enabled, Profile
+          if (-not (Get-Process lumora-backup -ErrorAction SilentlyContinue)) {
+            Write-Host 'No interactive session here, so starting it directly'
+            Start-Process "$env:LOCALAPPDATA\Programs\LumoraBackup\lumora-backup.exe"
+          }
+          Start-Sleep 3
+          $page = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8766/).Content
+          $token = [regex]::Match($page, 'name="token" value="([^"]+)"').Groups[1].Value
+          Invoke-WebRequest -UseBasicParsing -Method Post http://127.0.0.1:8766/add -Body @{token=$token; name='Win PC'; dir="$env:TEMP\Lumora Backup"} | Out-Null
+          $page = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8766/).Content
+          [regex]::Matches($page, '<div class="muted">[^<]+</div>') | ForEach-Object { $_.Value }
+          if ($page -notmatch 'GB free') { throw 'no location or free space on the page' }
+          Get-Content "$env:APPDATA\LumoraBackup\server.log"
+          "" | powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1
+          if (Get-ScheduledTask -TaskName 'Lumora Backup' -ErrorAction SilentlyContinue) { throw 'task left behind' }
+          if (Get-Process lumora-backup -ErrorAction SilentlyContinue) { throw 'still running' }
