@@ -1,5 +1,8 @@
-set -ex
+set -e
 adb logcat -c
+# Live, so the job log shows where a stuck run is.
+adb logcat -v time E2E:I TestRunner:I AndroidRuntime:E ActivityManager:W Lumora:V '*:S' > /tmp/live.txt &
+tail -F /tmp/live.txt &
 ( cd server && go build -o /tmp/lumora-server . )
 /tmp/lumora-server -config /tmp/cfg > /tmp/server.out 2>&1 &
 sleep 2
@@ -16,11 +19,17 @@ CODE=$(curl -s -d "token=$TOKEN&id=$LOC" $A/pair | grep -o 'lumorabackup1:[A-Za-
   done ) &
 adb install -r -g app/build/outputs/apk/insider/debug/app-insider-debug.apk
 adb install -r -g app/build/outputs/apk/androidTest/insider/debug/app-insider-debug-androidTest.apk
-adb shell am instrument -w -e code "$CODE" com.aman.lumora.debug.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/instrument.txt
+timeout 420 adb shell am instrument -w -e code "$CODE" com.aman.lumora.debug.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/instrument.txt || true
 mkdir -p out
-adb logcat -d -s E2E:I AndroidRuntime:E TestRunner:I > out/logcat.txt || true
+cat /tmp/instrument.txt
+if ! grep -q '^OK (1 test)' /tmp/instrument.txt; then
+  adb shell dumpsys activity top | grep -E "ACTIVITY|mResumed" | head -20 || true
+  PID=$(adb shell pidof com.aman.lumora.debug | tr -d '\r')
+  [ -n "$PID" ] && adb shell run-as com.aman.lumora.debug kill -3 $PID && sleep 5 && adb logcat -d --pid=$PID | grep -A40 '"Instr:\|"main"\|DefaultDispatcher' | head -250
+fi
+cp /tmp/live.txt out/logcat.txt || true
 adb pull /sdcard/Android/data/com.aman.lumora.debug/files/. out/ || true
 cp /tmp/instrument.txt /tmp/server.out /tmp/approvals out/ || true
 ( cd /tmp/backup && find . -type f | sort ) > out/server-files.txt || true
-cat out/logcat.txt out/server-files.txt
+cat out/server-files.txt
 grep -q '^OK (1 test)' /tmp/instrument.txt
