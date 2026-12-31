@@ -1,4 +1,6 @@
 set -e
+# Anything left running in the background would keep the step open.
+trap 'kill $(jobs -p) 2>/dev/null; pkill -f lumora-server; adb emu kill >/dev/null 2>&1 || true' EXIT
 adb logcat -c
 # Live, so the job log shows where a stuck run is.
 adb logcat -v time E2E:I TestRunner:I AndroidRuntime:E ActivityManager:W Lumora:V '*:S' > /tmp/live.txt &
