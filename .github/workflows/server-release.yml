@@ -1,0 +1,51 @@
+name: Server release
+
+# Builds the Windows program in server/ and publishes it as server-vX.Y.Z. A pre-release and never "latest",
+# so Lumora's app releases stay what the app store and updates follow.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Server version, e.g. 1.0.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Test and package
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || { echo "::error::Version must look like 1.0.0"; exit 1; }
+          cd server
+          go test ./...
+          mkdir dist
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H=windowsgui -X main.version=$VERSION" -o dist/lumora-backup.exe .
+          cp windows/install.cmd windows/install.ps1 windows/uninstall.ps1 README.md dist/
+          sed -i 's/$/\r/' dist/install.cmd
+          (cd dist && zip -q ../../lumora-backup-windows.zip *)
+          cd .. && sha256sum lumora-backup-windows.zip > lumora-backup-windows.zip.sha256
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: server-v${{ inputs.version }}
+          name: Lumora Backup server ${{ inputs.version }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          make_latest: "false"
+          files: |
+            lumora-backup-windows.zip
+            lumora-backup-windows.zip.sha256
+          body: |
+            The Windows side of Lumora's PC backup. Unzip and run install.cmd; see README.md inside.
