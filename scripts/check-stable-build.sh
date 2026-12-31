@@ -18,7 +18,7 @@ grep -Eq "^package: name='com\.aman\.lumora\.stable(\.debug)?'" "$WORK/badging.t
   || { echo "::error::Not the Stable app id: $(head -1 "$WORK/badging.txt")"; fail=1; }
 
 # Code, resources and manifest. -a reads the binary files as text.
-for word in memorybook firebase agenttools 'lumora/agent' 'com/google/mlkit' 'com\.google\.mlkit'; do
+for word in memorybook firebase agenttools 'lumora/agent' 'lumora/backup' 'com/google/mlkit' 'com\.google\.mlkit'; do
   if grep -raiq -e "$word" "$WORK/apk" "$WORK/manifest.txt" "$WORK/resources.txt"; then
     echo "::error::Stable APK mentions '$word':"
     grep -raioh -e ".\{0,60\}$word.\{0,60\}" "$WORK/apk" "$WORK/manifest.txt" "$WORK/resources.txt" | head -5

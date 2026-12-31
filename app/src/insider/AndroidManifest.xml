@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- What only Insider declares: AI agents and MemoryBook. -->
+<!-- What only Insider declares: AI agents, MemoryBook and PC backup. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- AI agents (Settings > AI agents, off by default): wallpaper, and the notifications that hand a share or a
          Trash confirmation to the user. -->
@@ -8,8 +8,14 @@
     <!-- AI agents > Transcribe videos (off by default): Android's on-device speech recognizer needs it, even though
          Lumora only gives it a video's own sound and never records. Asked for only when that switch is turned on. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- MemoryBook upload. -->
+    <!-- MemoryBook upload and PC backup. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- PC backup: the automatic run waits for Wi-Fi and charging and survives a restart; a run started by a
+         button keeps going with a notification. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <queries>
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
@@ -18,7 +24,15 @@
             <data android:mimeType="image/*" />
         </intent>
     </queries>
-    <application>
+    <!-- Cleartext is for PC backup on the home network and USB, where every byte is already sealed with the
+         phone's own key (server/wire.go); BackupClient refuses http to any other kind of address. -->
+    <application android:usesCleartextTraffic="true">
+        <!-- Settings > PC backup. -->
+        <activity android:name=".backup.BackupActivity" android:exported="false" />
+        <service android:name=".backup.BackupService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".backup.BackupJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- The QR scanner is fetched by Google Play services. -->
+        <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />
         <!-- Tools for AI agents through Agent Bridge. Off until Settings > AI agents is turned on. -->
         <service
             android:name=".agent.LumoraAgentTools"

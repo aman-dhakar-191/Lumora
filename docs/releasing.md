@@ -31,6 +31,11 @@ The two install side by side and are signed with the same key. Code only Insider
 same number. Run it only when that version has been chosen for Stable. It is published as a pre-release so it never
 becomes the repository's latest release, which is what Insider updates follow.
 
+## PC backup server
+
+The Windows program in `server/` is released on its own: **Actions > Server release**, with a version such as 1.0.0.
+It is published as the pre-release `server-vX.Y.Z` with a zip, so app updates and the store don't see it.
+
 ## Required GitHub Actions secrets
 
 Configure these under **Settings → Secrets and variables → Actions**:

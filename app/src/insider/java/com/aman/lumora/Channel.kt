@@ -1,4 +1,4 @@
-// What only the Insider build has: AI agents and MemoryBook. src/stable has the same functions, doing nothing.
+// What only the Insider build has: AI agents, MemoryBook and PC backup. src/stable has the same functions, doing nothing.
 package com.aman.lumora
 
 import android.content.Context
@@ -10,18 +10,24 @@ import androidx.compose.runtime.Composable
 import com.aman.lumora.agent.LibraryChanges
 import com.aman.lumora.agent.agentSettingsItems
 import com.aman.lumora.agent.syncAgentSchedule
+import com.aman.lumora.backup.BackupJob
+import com.aman.lumora.backup.backupSettingsItems
 import com.aman.lumora.memorybook.MemoryBookShareActivity
 import com.aman.lumora.memorybook.memoryBookSettingsItems
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Settings rows that only this build has. */
 fun LazyListScope.channelSettingsItems(label: @Composable (String) -> Unit) {
     agentSettingsItems(label)
     memoryBookSettingsItems(label)
+    backupSettingsItems(label)
 }
 
 /** Runs while the gallery is open and calls [reload] when an AI agent has changed Lumora's albums. */
 suspend fun watchOutsideChanges(context: Context, reload: suspend () -> Unit) {
     syncAgentSchedule(context)
+    withContext(Dispatchers.IO) { BackupJob.sync(context) }
     var seen = LibraryChanges.version.value
     LibraryChanges.version.collect { v ->
         if (v != seen) {

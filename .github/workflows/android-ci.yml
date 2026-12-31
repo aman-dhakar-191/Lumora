@@ -45,3 +45,23 @@ jobs:
           name: lumora-debug
           path: app/build/outputs/apk/*/debug/*.apk
           if-no-files-found: error
+
+  server:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: cd server && test -z "$(gofmt -l .)"
+      - name: Vet and test the PC backup server
+        run: cd server && go vet ./... && go test ./...
+      - name: Build it for Windows
+        if: runner.os == 'Linux'
+        run: cd server && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H=windowsgui" -o lumora-backup.exe .
