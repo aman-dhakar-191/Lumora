@@ -101,8 +101,9 @@ class BackupClient(
         val urls = answer.optJSONArray("urls")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
             .filter(Wire::allowedAddress)
         if (urls.isNotEmpty()) {
-            knownUrls = urls
-            endpoint = endpoint.copy(urls = urls)
+            // The one that just worked stays first, even if the PC doesn't know itself by it.
+            knownUrls = (listOfNotNull(address?.takeIf { it.startsWith("http://") }) + urls).distinct()
+            endpoint = endpoint.copy(urls = knownUrls)
         }
         return answer
     }
