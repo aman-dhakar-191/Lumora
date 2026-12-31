@@ -45,3 +45,16 @@ jobs:
           name: lumora-debug
           path: app/build/outputs/apk/*/debug/*.apk
           if-no-files-found: error
+
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Vet and test the PC backup server
+        run: cd server && test -z "$(gofmt -l .)" && go vet ./... && go test ./...
+      - name: Build it for Windows
+        run: cd server && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./... && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H=windowsgui" -o lumora-backup.exe .

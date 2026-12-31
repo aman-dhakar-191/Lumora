@@ -95,6 +95,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     "insiderImplementation"("com.google.mlkit:text-recognition:16.0.1")
+    // PC backup: scans the pairing code without a camera permission
+    "insiderImplementation"("com.google.android.gms:play-services-code-scanner:16.1.0")
     // MemoryBook: Google sign-in on MemoryBook's Firebase project, pages in Firestore
     "insiderImplementation"(platform("com.google.firebase:firebase-bom:33.7.0"))
     "insiderImplementation"("com.google.firebase:firebase-auth")
@@ -105,6 +107,8 @@ dependencies {
     "insiderImplementation"("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    // Android's org.json is only a stub on the JVM.
+    testImplementation("org.json:json:20240303")
 }
 
 // google-services.json is for MemoryBook's Firebase project and only Insider uses it; Stable has no entry there.
