@@ -128,7 +128,7 @@ class BackupActivity : ComponentActivity() {
                             reply.getString("device"), Wire.fromBase64(reply.getString("key")), code.endpoint.urls,
                             code.endpoint.accessId, code.endpoint.accessSecret))
                     }
-                    message = "Paired with ${code.name}. Tap Back up now to start."
+                    message = "Paired with ${code.name}. Tap Back up now, or it starts by itself while charging on Wi-Fi."
                     version++
                     if (!permitted()) permissions.launch(neededPermissions())
                 } catch (e: Exception) {
@@ -204,6 +204,7 @@ class BackupActivity : ComponentActivity() {
                     Column {
                         SettingsValue(location.name, when {
                             c == null -> ""
+                            c.selected == 0 -> "Nothing chosen"
                             c.selected == c.backedUp -> "All backed up"
                             else -> "${c.selected - c.backedUp} waiting"
                         }) { open = location.id }
