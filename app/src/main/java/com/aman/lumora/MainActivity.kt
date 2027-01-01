@@ -2010,15 +2010,23 @@ internal fun PickerSectionHeader(title: String, subtitle: String) {
     }
 }
 
+/**
+ * One album as a card. Where several can be ticked, [selected] says whether this one is; [note] adds to the line
+ * under the name.
+ */
 @Composable
-private fun PickerAlbumTile(album: AlbumSummary, pinned: Boolean = false, onClick: () -> Unit) {
+internal fun PickerAlbumTile(album: AlbumSummary, pinned: Boolean = false, selected: Boolean? = null, note: String? = null,
+                             onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
     Column(Modifier.pressShrink(press).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LumoraColors.Surface)
-        .clickable(interactionSource = press, indication = LocalIndication.current, onClick = onClick)) {
+        .then(if (selected == null) Modifier.clickable(interactionSource = press, indication = LocalIndication.current, onClick = onClick)
+        else Modifier.toggleable(value = selected, interactionSource = press, indication = LocalIndication.current,
+            role = Role.Checkbox, onValueChange = { onClick() }))) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).background(LumoraColors.SurfaceHigh), contentAlignment = Alignment.Center) {
             val cover = album.cover
             if (cover != null) AsyncImage(cover.uri, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             else Icon(Icons.Rounded.PhotoAlbum, null, tint = LumoraColors.TextMuted, modifier = Modifier.size(32.dp))
+            if (selected != null) SelectionCheck(selected, Modifier.align(Alignment.TopEnd))
         }
         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2030,6 +2038,7 @@ private fun PickerAlbumTile(album: AlbumSummary, pinned: Boolean = false, onClic
                 append(album.photos.size.let { "$it item${if (it == 1) "" else "s"}" })
                 if (album.kind == AlbumSummary.Kind.LumoraOnly) append(" · hidden")
                 if (album.kind == AlbumSummary.Kind.Device && pinned) append(" · phone")
+                if (note != null) append(" · $note")
             }, color = LumoraColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }

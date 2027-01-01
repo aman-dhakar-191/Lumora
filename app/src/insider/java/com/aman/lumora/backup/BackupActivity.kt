@@ -17,8 +17,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -32,6 +36,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aman.lumora.ActionSheet
+import com.aman.lumora.AlbumSummary
+import com.aman.lumora.PickerAlbumTile
+import com.aman.lumora.PickerSectionHeader
+import com.aman.lumora.TimelineScroller
+import com.aman.lumora.rememberGridSource
 import com.aman.lumora.DangerButton
 import com.aman.lumora.LumoraColors
 import com.aman.lumora.LumoraTheme
@@ -87,6 +96,7 @@ class BackupActivity : ComponentActivity() {
         var pairing by remember { mutableStateOf(false) }
         var message by remember { mutableStateOf<String?>(null) }
         var includeDeleted by remember { mutableStateOf(false) }
+        var remind by remember { mutableStateOf(BackupReminder.isOn(context)) }
         var cleaning by remember { mutableStateOf<String?>(null) }
         var drive by remember { mutableStateOf<DriveSetup?>(null) }
         var allowed by remember { mutableStateOf(permitted()) }
@@ -95,12 +105,16 @@ class BackupActivity : ComponentActivity() {
             allowed = permitted()
             version++
         }
-        val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+        val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { version++ }
 
         LaunchedEffect(version, status.running) {
             val loaded = withContext(Dispatchers.IO) { BackupStore.locations(context) }
             locations = loaded
-            withContext(Dispatchers.IO) { BackupJob.sync(context) }
+            withContext(Dispatchers.IO) {
+                BackupJob.sync(context)
+                BackupReminder.sync(context)
+                if (!status.running) BackupReminder.check(context, onlyUpdate = true)
+            }
             if (loaded.isEmpty() || status.running) return@LaunchedEffect
             val (phone, now) = withContext(Dispatchers.IO) {
                 val phone = PhoneLibrary.load(context)
@@ -243,6 +257,17 @@ class BackupActivity : ComponentActivity() {
                     item {
                         Button(onClick = { start { BackupService.backUp(context) } }, enabled = !status.running,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Back up now") }
+                    }
+                    item {
+                        SettingsSwitch("Tell me when there's something to back up",
+                            if (remind && !BackupReminder.allowed(context)) "Notifications are off for Lumora. Turn this off and on to allow them."
+                            else "One quiet notification with how many are waiting.", remind) { on ->
+                            remind = on
+                            scope.launch(Dispatchers.IO) { BackupReminder.set(context, on) }
+                            if (on && Build.VERSION.SDK_INT >= 33 && !BackupReminder.allowed(context)) {
+                                notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
                     }
                     item { SectionLabel("Restore", Modifier.padding(top = 12.dp)) }
                     item {
@@ -405,21 +430,8 @@ class BackupActivity : ComponentActivity() {
         if (choosing) ActionSheet("What to back up", onDismiss = { choosing = false }, fullHeight = true) {
             SheetChoice("All photos and videos", location.everything) { onChange { it.copy(everything = true) } }
             SheetChoice("Chosen albums", !location.everything) { onChange { it.copy(everything = false) } }
-            if (!location.everything) LazyColumn(Modifier.weight(1f, fill = false)) {
-                items(library?.albums.orEmpty(), key = { it.key }) { album ->
-                    val checked = album.key in location.chosen
-                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)
-                        .toggleable(value = checked, role = Role.Checkbox) { on ->
-                            onChange { it.copy(chosen = if (on) it.chosen + album.key else it.chosen - album.key) }
-                        }.padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(album.name, color = LumoraColors.TextPrimary, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${album.detail} · ${album.count}", color = LumoraColors.TextSecondary, fontSize = 12.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Checkbox(checked = checked, onCheckedChange = null)
-                    }
-                }
+            if (!location.everything) AlbumCards(library?.albums.orEmpty(), location.chosen, Modifier.weight(1f, fill = false)) { key, on ->
+                onChange { it.copy(chosen = if (on) it.chosen + key else it.chosen - key) }
             }
         }
         if (removing) AlertDialog(
@@ -432,6 +444,41 @@ class BackupActivity : ComponentActivity() {
             confirmButton = { DangerButton("Remove") { removing = false; onRemove() } },
             dismissButton = { TextButton(onClick = { removing = false }) { Text("Cancel") } }
         )
+    }
+
+    /** The albums to choose from, as the cards "Add to album" uses, ticked when chosen. */
+    @Composable
+    private fun AlbumCards(albums: List<BackupAlbum>, chosen: Set<String>, modifier: Modifier, onTick: (String, Boolean) -> Unit) {
+        val (own, phone) = albums.partition { it.album.kind == AlbumSummary.Kind.Lumora }
+        // Two folders can share a name (Pictures/Instagram and Movies/Instagram): say which is which.
+        val shared = phone.groupBy { it.album.name.lowercase() }.filterValues { it.size > 1 }.keys
+        val grid = rememberLazyGridState()
+        Box(modifier) {
+            LazyVerticalGrid(GridCells.Adaptive(minSize = 104.dp), state = grid, modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                fun cards(group: List<BackupAlbum>) = items(group, key = { it.key }) { item ->
+                    val on = item.key in chosen
+                    PickerAlbumTile(item.album, selected = on,
+                        note = if (item.album.name.lowercase() in shared) item.folder.substringBefore('/') else null) {
+                        onTick(item.key, !on)
+                    }
+                }
+                if (own.isNotEmpty()) {
+                    item(key = "lumora-header", span = { GridItemSpan(maxLineSpan) }) {
+                        PickerSectionHeader("Lumora albums", "Albums you made in Lumora.")
+                    }
+                    cards(own)
+                }
+                if (phone.isNotEmpty()) {
+                    item(key = "phone-header", span = { GridItemSpan(maxLineSpan) }) {
+                        PickerSectionHeader("Phone albums", "Hidden albums are backed up only when you tick them.")
+                    }
+                    cards(phone)
+                }
+            }
+            TimelineScroller(rememberGridSource(grid))
+        }
     }
 
     @Composable

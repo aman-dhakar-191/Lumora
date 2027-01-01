@@ -22,6 +22,7 @@ class BackupJob : JobService() {
             try {
                 if (PhoneLibrary.hasLocationAccess(applicationContext)) {
                     BackupRunner.backUp(applicationContext, onlyAutomatic = true)
+                    BackupReminder.check(applicationContext)
                 }
             } finally {
                 jobFinished(params, false)

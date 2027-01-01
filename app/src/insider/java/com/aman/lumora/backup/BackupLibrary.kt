@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import com.aman.lumora.AlbumCovers
+import com.aman.lumora.AlbumSummary
 import com.aman.lumora.GalleryPhoto
 import com.aman.lumora.LibraryStore
 import com.aman.lumora.loadPhotos
@@ -16,8 +18,8 @@ import org.json.JSONObject
 import java.io.InputStream
 import java.security.MessageDigest
 
-/** One album the owner can choose for a location. */
-data class BackupAlbum(val key: String, val name: String, val detail: String, val count: Int)
+/** One album the owner can choose for a location: [album] is what its card shows, [folder] where a phone album is. */
+data class BackupAlbum(val key: String, val album: AlbumSummary, val folder: String = "")
 
 class PhoneLibrary(
     val items: List<GalleryPhoto>,
@@ -79,13 +81,19 @@ class PhoneLibrary(
             library.albums.forEach { album ->
                 album.items.forEach { byItem.getOrPut(it) { mutableListOf() } += album.id to album.name }
             }
-            val present = items.mapTo(HashSet()) { it.key }
+            val byKey = items.associateBy { it.key }
+            // The cover the gallery shows: the one the owner picked, else the album's first.
+            val covers = AlbumCovers.all(context)
             val folders = items.groupBy { it.folderPath }.map { (folder, list) ->
-                val hidden = list.all { it.albumKey.startsWith("folder:") }
-                BackupAlbum("path:$folder", list.first().albumName,
-                    (if (hidden) "Hidden album · " else "") + list.first().relativePath.ifBlank { "Main storage" }, list.size)
-            }.sortedBy { it.name.lowercase() }
-            val own = library.albums.map { a -> BackupAlbum("lumora:${a.id}", a.name, "Lumora album", a.items.count { it in present }) }
+                val albumKey = list.first().albumKey
+                val kind = if (list.all { it.albumKey.startsWith("folder:") }) AlbumSummary.Kind.LumoraOnly else AlbumSummary.Kind.Device
+                BackupAlbum("path:$folder", AlbumSummary(albumKey, list.first().albumName, list, kind, coverKey = covers[albumKey]),
+                    list.first().relativePath)
+            }.sortedBy { it.album.name.lowercase() }
+            val own = library.albums.map { a ->
+                BackupAlbum("lumora:${a.id}", AlbumSummary(a.key, a.name, a.items.mapNotNull { byKey[it] },
+                    AlbumSummary.Kind.Lumora, coverKey = covers[a.key]))
+            }.sortedBy { it.album.name.lowercase() }
             return PhoneLibrary(items, byItem, modifiedTimes(context), own + folders)
         }
 
