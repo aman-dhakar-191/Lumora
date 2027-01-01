@@ -116,7 +116,9 @@ jobs:
 
           $p = Start-Process $exe -ArgumentList '-uninstall' -PassThru
           Check ($p.WaitForExit(60000)) 'uninstall finished'
-          Start-Sleep 8
+          foreach ($i in 1..40) { if (-not (Test-Path $exe)) { break }; Start-Sleep 1 }
+          Get-ChildItem (Split-Path $exe) -ErrorAction SilentlyContinue | Out-Host
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'cmd.exe', 'lumora-backup.exe', 'PING.EXE' } | Format-List Name, CommandLine | Out-Host
           Check (-not (Get-ItemProperty $run).'Lumora Backup') 'no longer starts at sign-in'
           Check (-not (Get-Process lumora-backup -ErrorAction SilentlyContinue)) 'not running'
           Check (-not (Get-NetFirewallRule -DisplayName 'Lumora Backup*' -ErrorAction SilentlyContinue)) 'firewall rules gone'
