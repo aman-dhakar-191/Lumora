@@ -48,8 +48,8 @@ jobs:
           if (Get-Process lumora-backup -ErrorAction SilentlyContinue) { throw 'still running' }
           if (Get-NetFirewallRule -DisplayName 'Lumora Backup*' -ErrorAction SilentlyContinue) { throw 'rules left' }
           if (Test-Path $exe) { throw 'program left' }
-          # The port is taken: it must say so, not claim to be running.
-          $busy = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, 8765); $busy.Start()
+          # The setup page's port is taken: it must say so, not claim to be running.
+          $busy = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 8766); $busy.Start()
           $out = Install; Write-Host $out
           $busy.Stop()
-          if ($out -notmatch 'did not start' -or $out -notmatch 'port 8765') { throw 'the failure was not shown' }
+          if ($out -notmatch 'did not start' -or $out -notmatch 'already running') { throw 'the failure was not shown' }
