@@ -80,6 +80,7 @@ jobs:
           $web = Start-Process python -ArgumentList '-m http.server 9000 --bind 127.0.0.1 --directory rel' -PassThru
           # What 1.x left behind.
           Register-ScheduledTask -TaskName 'Lumora Backup' -Action (New-ScheduledTaskAction -Execute $exe) | Out-Null
+          if (-not (Test-Path $run)) { New-Item -Path $run -Force | Out-Null }
           New-ItemProperty -Path $run -Name 'Lumora Backup' -Value "`"$exe`"" -Force | Out-Null
 
           $p = Start-Process (Resolve-Path dl\lumora-backup.exe) -PassThru
