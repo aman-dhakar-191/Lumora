@@ -84,7 +84,10 @@ func setFirewall(target string, allow bool) error {
 	// Versions up to 1.1.0 started from a scheduled task, set up as administrator.
 	hidden("schtasks", "/End", "/TN", appName).Run()
 	hidden("schtasks", "/Delete", "/TN", appName, "/F").Run()
-	stopCopies(target)
+	// Not when removing: -uninstall runs from target, and would be stopped before it finished.
+	if allow {
+		stopCopies(target)
+	}
 	// Also drops the "block" rule left behind if a Windows Firewall question was ever dismissed.
 	hidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=all", "program="+target).Run()
 	for _, protocol := range []string{"TCP", "UDP"} {
