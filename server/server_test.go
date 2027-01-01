@@ -117,7 +117,7 @@ func TestBackupAndRestore(t *testing.T) {
 	if out := upload(t, p, photo, meta); out["error"] != nil {
 		t.Fatal(out)
 	}
-	stored, err := os.ReadFile(filepath.Join(dir, "files", "DCIM", "Camera", "IMG_1.jpg"))
+	stored, err := os.ReadFile(filepath.Join(dir, "files", "Albums", "Trips", "IMG_1.jpg"))
 	if err != nil || !bytes.Equal(stored, photo) {
 		t.Fatalf("stored file: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestBackupAndRestore(t *testing.T) {
 	// A different file with the same name keeps both.
 	other := []byte("a different picture")
 	upload(t, p, other, meta)
-	if _, err := os.Stat(filepath.Join(dir, "files", "DCIM", "Camera", "IMG_1 ("+sum(other)[:8]+").jpg")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "files", "Albums", "Trips", "IMG_1 ("+sum(other)[:8]+").jpg")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -285,6 +285,62 @@ func TestBin(t *testing.T) {
 	}
 	if kept, binned := again.Count(); kept != 1 || binned != 0 {
 		t.Fatal(kept, binned)
+	}
+}
+
+func TestAlbumFolders(t *testing.T) {
+	_, _, p, dir := setup(t)
+	photo := []byte("a picture in an album")
+	sha := sum(photo)
+	meta := map[string]any{"name": "a.jpg", "path": "Pictures/Reelix", "mime": "image/jpeg"}
+	upload(t, p, photo, meta)
+	at := func(parts ...string) string { return filepath.Join(append([]string{dir, "files"}, parts...)...) }
+	has := func(parts ...string) {
+		t.Helper()
+		if got, err := os.ReadFile(at(parts...)); err != nil || !bytes.Equal(got, photo) {
+			t.Fatalf("%v: %v", parts, err)
+		}
+	}
+	gone := func(parts ...string) {
+		t.Helper()
+		if _, err := os.Stat(at(parts...)); !os.IsNotExist(err) {
+			t.Fatalf("%v is still there", parts)
+		}
+	}
+	setAlbums := func(albums ...string) {
+		meta["albums"] = albums
+		p.call(map[string]any{"op": "meta", "metas": map[string]any{sha: meta}}, nil)
+	}
+	has("Pictures", "Reelix", "a.jpg")
+	setAlbums("Jennie")
+	has("Albums", "Jennie", "a.jpg")
+	gone("Pictures")
+	// A second album: it is kept once, where it already is.
+	setAlbums("Best", "Jennie")
+	has("Albums", "Jennie", "a.jpg")
+	gone("Albums", "Best")
+	setAlbums("Best")
+	has("Albums", "Best", "a.jpg")
+	gone("Albums", "Jennie")
+	setAlbums()
+	has("Pictures", "Reelix", "a.jpg")
+	gone("Albums")
+
+	// A backup made before album folders is moved when it is opened.
+	old := t.TempDir()
+	os.MkdirAll(filepath.Join(old, "files", "Pictures", "Reelix"), 0o700)
+	os.WriteFile(filepath.Join(old, "files", "Pictures", "Reelix", "a.jpg"), photo, 0o600)
+	line, _ := json.Marshal(Item{Sha: sha, Size: int64(len(photo)), File: "Pictures/Reelix/a.jpg",
+		Meta: Meta{Name: "a.jpg", Path: "Pictures/Reelix", Albums: []string{"Jennie"}}})
+	os.WriteFile(filepath.Join(old, "index.jsonl"), append(line, '\n'), 0o600)
+	for range 2 {
+		st, err := openStore(old)
+		if err != nil || st.items[sha].File != "Albums/Jennie/a.jpg" || st.items[sha].Meta.Path != "Pictures/Reelix" {
+			t.Fatalf("%v %+v", err, st.items[sha])
+		}
+		if got, err := st.Read(sha, 0, 0); err != nil || !bytes.Equal(got, photo) {
+			t.Fatal(err)
+		}
 	}
 }
 

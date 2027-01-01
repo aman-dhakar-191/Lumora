@@ -46,7 +46,8 @@ stay as they are.
 
 ## What is where
 
-- Photos: `<location folder>\files\<the phone's folders>`, as ordinary files. `index.jsonl` beside them records
+- Photos, as ordinary files: those in a Lumora album are in `<location folder>\files\Albums\<album>`, the rest in
+  `<location folder>\files\<the phone's folders>`. A photo in two albums is kept once, in one of them. `index.jsonl` beside them records
   hashes, albums and what was deleted on the phone.
 - Settings, paired phones and the log: `%APPDATA%\LumoraBackup`.
 
