@@ -103,9 +103,17 @@ footer .grow{flex:1}
 <form method="post" action="/quit" onsubmit="return confirm('Stop Lumora Backup? Phones can\'t back up until you open it again.')"><input type="hidden" name="token" value="{{.Token}}"><button class="text">Quit</button></form></footer>
 </main>
 {{if not .QR}}<script>
-// Shows new restore requests, without wiping anything being typed.
-let typed = false;
+// Shows new restore requests and counts: the page is redrawn only when something changed, and never while
+// something is being typed or a panel is open.
+let typed = false, shown = document.querySelector('main').innerHTML;
 document.addEventListener('input', () => typed = true);
-setInterval(() => { if (!typed && !document.querySelector('details[open]')) location.replace('/') }, 5000);
+setInterval(async () => {
+  if (typed || document.hidden || document.querySelector('details[open]')) return;
+  try {
+    const page = await (await fetch(location.href)).text();
+    const next = new DOMParser().parseFromString(page, 'text/html').querySelector('main');
+    if (next && next.innerHTML !== shown && !typed) { shown = next.innerHTML; document.querySelector('main').innerHTML = shown }
+  } catch (e) {} // stopped or restarting for an update
+}, 5000);
 </script>{{end}}
 </body></html>
