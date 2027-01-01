@@ -26,14 +26,22 @@ Open the project in Android Studio with JDK 17 and allow Gradle sync. Build the 
 gradle :app:assembleDebug
 ```
 
-## PC backup (Insider only)
+## Backup (Insider only)
 
-Settings > PC backup copies photos and videos to a program on your own PC, sealed with a key from pairing.
-See [server/README.md](server/README.md).
+Settings > Backup copies photos and videos to one or more locations:
+
+- **A program on your own PC**, sealed with a key from pairing. See [server/README.md](server/README.md).
+- **Google Drive**, encrypted on the phone with a passphrase, in a "Lumora Backup" folder. It uses the
+  `drive.file` scope, so Lumora sees only its own files. Setup is in the Google Cloud project that already holds
+  MemoryBook sign-in (`mynote-d76ff`): turn on the Google Drive API, and set the OAuth app's publishing status to
+  "In production" (in "Testing", Google ends the permission after 7 days).
+
+Deleting on the phone never deletes from a backup. **Clean up** lists what a location has and the phone doesn't;
+what is removed there waits 30 days in a bin.
 
 ## Signing and privacy
 
-Never commit keystores, passwords, or signing properties. Keep the existing signing key outside Git and expose it to release automation through protected repository secrets. Lumora sends photo content only where the owner sends it: sharing, MemoryBook and PC backup in the Insider build.
+Never commit keystores, passwords, or signing properties. Keep the existing signing key outside Git and expose it to release automation through protected repository secrets. Lumora sends photo content only where the owner sends it: sharing, MemoryBook and backup in the Insider build.
 
 ## Current scope
 

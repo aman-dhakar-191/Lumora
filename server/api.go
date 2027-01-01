@@ -108,6 +108,7 @@ type request struct {
 	After  int             `json:"after"`
 	Meta   Meta            `json:"meta"`
 	Metas  map[string]Meta `json:"metas"`
+	Bin    bool            `json:"bin"`
 }
 
 type reply map[string]any
@@ -236,10 +237,11 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request) {
 	if req.Op == "hello" {
 		info := reply{"protocol": protocolNumber, "location": locID, "name": locName, "receive": receive, "restore": restore,
 			"types": []string{"image", "video"}, "restoreApproval": needsApproval, "serverTime": s.now().UnixMilli(),
-			"urls": addresses(port, public), "online": false}
+			"binDays": binDays,
+			"urls":    addresses(port, public), "online": false}
 		if st, err := s.cfg.store(loc); err == nil {
 			info["online"] = true
-			info["count"] = st.Count()
+			info["count"], _ = st.Count()
 			if free, err := freeBytes(dir); err == nil {
 				info["freeBytes"] = free
 			}
@@ -268,6 +270,11 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if !receive {
 		fail("disabled", "backing up to this location is turned off on the PC")
+		return
+	}
+	// Removing from a backup needs the same yes on the PC as reading it, so a stolen phone can't empty it.
+	if (req.Op == "remove" || req.Op == "bringBack") && needsApproval && !s.isApproved(who) {
+		fail("approval", "approve this on the PC first")
 		return
 	}
 	if len(req.Shas) > maxBatch || len(req.Metas) > maxBatch {
@@ -309,6 +316,18 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		respond(reply{}, nil)
+	case "remove":
+		if err := store.Remove(req.Shas, s.now()); err != nil {
+			failed(err)
+			return
+		}
+		respond(reply{}, nil)
+	case "bringBack":
+		if err := store.BringBack(req.Shas); err != nil {
+			failed(err)
+			return
+		}
+		respond(reply{}, nil)
 	case "restoreAsk":
 		status := "approved"
 		if needsApproval {
@@ -316,7 +335,7 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request) {
 		}
 		respond(reply{"status": status}, nil)
 	case "list":
-		items, next := store.List(req.After, listPage)
+		items, next := store.List(req.After, listPage, req.Bin)
 		respond(reply{"items": items, "next": next}, nil)
 	case "get":
 		data, err := store.Read(req.Sha, req.Offset, req.Length)

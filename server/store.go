@@ -38,11 +38,21 @@ type Item struct {
 	Meta Meta   `json:"meta"`
 	// Gone means the phone reported that it was deleted there. The file is kept; a restore skips
 	// it unless asked.
-	Gone    bool  `json:"gone,omitempty"`
+	Gone bool `json:"gone,omitempty"`
+	// Removed is when the owner removed it from the backup on the phone, or 0. It waits that long in the bin,
+	// where it can be brought back, and is then deleted for good (see Purge).
+	Removed int64 `json:"removed,omitempty"`
 	AddedAt int64 `json:"addedAt"`
 }
 
-// Store is the files and the index of one backup location. It has no way to delete a backed-up file.
+// binLife is how long a removed file waits before it is deleted.
+const (
+	binDays = 30
+	binLife = binDays * 24 * time.Hour
+)
+
+// Store is the files and the index of one backup location. The only way a backed-up file is deleted is Purge,
+// for files the owner removed at least binLife ago.
 type Store struct {
 	mu    sync.Mutex
 	dir   string
@@ -167,7 +177,7 @@ func (s *Store) partialPath(device, sha string) string {
 }
 
 // Have splits the asked hashes into those stored and, for the rest, how much of each has arrived.
-// Asking also clears "gone": the phone has it again.
+// Asking also clears "gone" and takes the file out of the bin: the phone has it again.
 func (s *Store) Have(device string, shas []string) (have []string, partial map[string]int64, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -179,8 +189,8 @@ func (s *Store) Have(device string, shas []string) (have []string, partial map[s
 		}
 		if it := s.items[sha]; it != nil && s.onDisk(it) {
 			have = append(have, sha)
-			if it.Gone {
-				it.Gone = false
+			if it.Gone || it.Removed > 0 {
+				it.Gone, it.Removed = false, 0
 				back = append(back, it)
 			}
 			continue
@@ -261,6 +271,10 @@ func (s *Store) Commit(device, sha string, size int64, meta Meta) error {
 	defer s.mu.Unlock()
 	if it := s.items[sha]; it != nil && s.onDisk(it) {
 		os.Remove(s.partialPath(device, sha))
+		if it.Removed > 0 {
+			it.Removed, it.Gone = 0, false
+			return s.append(it)
+		}
 		return nil
 	}
 	p := s.partialPath(device, sha)
@@ -373,8 +387,85 @@ func (s *Store) MarkGone(shas []string) error {
 	return s.append(changed...)
 }
 
-// List returns up to limit items from position after, and the next position (-1 at the end).
-func (s *Store) List(after, limit int) ([]Item, int) {
+// Remove moves files to the bin.
+func (s *Store) Remove(shas []string, now time.Time) error {
+	return s.setRemoved(shas, now.UnixMilli())
+}
+
+// BringBack takes files out of the bin.
+func (s *Store) BringBack(shas []string) error {
+	return s.setRemoved(shas, 0)
+}
+
+func (s *Store) setRemoved(shas []string, at int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var changed []*Item
+	for _, sha := range shas {
+		if it := s.items[sha]; it != nil && (it.Removed > 0) != (at > 0) {
+			it.Removed = at
+			changed = append(changed, it)
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	return s.append(changed...)
+}
+
+// Binned returns the SHA-256s waiting in the bin.
+func (s *Store) Binned() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, sha := range s.order {
+		if s.items[sha].Removed > 0 {
+			out = append(out, sha)
+		}
+	}
+	return out
+}
+
+// Purge deletes for good the files that have been in the bin for binLife, and says how many went.
+// A file that someone has changed on the PC is left where it is, and only forgotten.
+func (s *Store) Purge(now time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := s.order[:0:0]
+	purged := 0
+	for _, sha := range s.order {
+		it := s.items[sha]
+		if it.Removed == 0 || now.Sub(time.UnixMilli(it.Removed)) < binLife {
+			kept = append(kept, sha)
+			continue
+		}
+		p := s.abs(it.File)
+		if got, _, err := hashFile(p); err == nil && got == sha {
+			if err := os.Remove(p); err != nil {
+				kept = append(kept, sha) // in use: try again later
+				continue
+			}
+			// Folders left empty go too; Remove refuses one that still has something in it.
+			root := filepath.Join(s.dir, "files")
+			for dir := filepath.Dir(p); strings.HasPrefix(dir, root+string(os.PathSeparator)); dir = filepath.Dir(dir) {
+				if os.Remove(dir) != nil {
+					break
+				}
+			}
+		}
+		delete(s.items, sha)
+		purged++
+	}
+	if purged == 0 {
+		return 0, nil
+	}
+	s.order = kept
+	return purged, s.compact()
+}
+
+// List returns up to limit items from position after, and the next position (-1 at the end). Files in the
+// bin are listed only when bin is true.
+func (s *Store) List(after, limit int, bin bool) ([]Item, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := []Item{}
@@ -383,7 +474,7 @@ func (s *Store) List(after, limit int) ([]Item, int) {
 	}
 	i := after
 	for ; i < len(s.order) && len(out) < limit; i++ {
-		if it := s.items[s.order[i]]; s.onDisk(it) {
+		if it := s.items[s.order[i]]; (bin || it.Removed == 0) && s.onDisk(it) {
 			out = append(out, *it)
 		}
 	}
@@ -421,10 +512,18 @@ func (s *Store) Read(sha string, offset int64, length int) ([]byte, error) {
 	return buf[:n], nil
 }
 
-func (s *Store) Count() int {
+// Count is how many files are in the backup, and how many more wait in the bin.
+func (s *Store) Count() (kept, binned int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.items)
+	for _, it := range s.items {
+		if it.Removed > 0 {
+			binned++
+		} else {
+			kept++
+		}
+	}
+	return kept, binned
 }
 
 func writeFileAtomic(p string, data []byte) error {

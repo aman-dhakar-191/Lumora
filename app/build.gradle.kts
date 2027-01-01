@@ -97,6 +97,8 @@ dependencies {
     "insiderImplementation"("com.google.mlkit:text-recognition:16.0.1")
     // PC backup: scans the pairing code without a camera permission
     "insiderImplementation"("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // Google Drive backup: Google's permission screen and access tokens
+    "insiderImplementation"("com.google.android.gms:play-services-auth:21.5.1")
     // MemoryBook: Google sign-in on MemoryBook's Firebase project, pages in Firestore
     "insiderImplementation"(platform("com.google.firebase:firebase-bom:33.7.0"))
     "insiderImplementation"("com.google.firebase:firebase-auth")

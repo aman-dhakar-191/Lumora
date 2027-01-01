@@ -12,17 +12,6 @@ internal fun jsonArray(values: Collection<String>) = JSONArray(values.toList())
 
 internal fun JSONArray?.stringList(): List<String> = if (this == null) emptyList() else (0 until length()).map { getString(it) }
 
-/** Fills [buffer] with up to [want] bytes; fewer only at the end of the file. */
-private fun InputStream.readUpTo(buffer: ByteArray, want: Int): Int {
-    var total = 0
-    while (total < want) {
-        val count = read(buffer, total, want - total)
-        if (count < 0) break
-        total += count
-    }
-    return total
-}
-
 private fun InputStream.skipExactly(bytes: Long) {
     var left = bytes
     val scratch = ByteArray(64 * 1024)
@@ -40,15 +29,13 @@ object BackupEngine {
     fun run(context: Context, location: BackupLocation, phone: PhoneLibrary, hashes: MutableMap<String, CachedHash>,
             keepGoing: () -> Unit, progress: (String, Int, Int) -> Unit): String {
         progress("Looking for ${location.name}", 0, 0)
-        val client = location.client()
-        val info = client.connect()
-        BackupStore.update(context, location.id) { it.copy(urls = client.knownUrls) }
-        if (!info.optBoolean("online")) throw BackupRefused("offline", "Its folder isn't available. Is the drive plugged in?")
-        if (!info.optBoolean("receive", true)) throw BackupRefused("disabled", "Backups are turned off for it on the PC.")
+        val target = BackupTargets.open(context, location)
+        val can = target.connect()
+        can.noBackup?.let { throw LocationDown(it) }
 
         val record = BackupStore.record(context, location.id)
         // Deletions first, so that "have" below can take back any that turn out to still be here.
-        reportDeleted(context, client, location, phone, record)
+        reportDeleted(context, target, location, phone, record)
 
         val selected = phone.selected(location)
         var failed = 0
@@ -80,15 +67,14 @@ object BackupEngine {
 
         var sent = 0
         var there = 0
+        var noRoom = 0
         var done = 0
         val total = bySha.size
         try {
             bySha.keys.toList().chunked(BATCH).forEach { batch ->
                 keepGoing()
-                val answer = client.call("have", JSONObject().put("shas", jsonArray(batch))).json
-                val have = answer.getJSONArray("have").stringList().toHashSet()
-                val partial = answer.optJSONObject("partial") ?: JSONObject()
-                val changedMeta = JSONObject()
+                val have = target.have(batch)
+                val changedMeta = mutableMapOf<String, JSONObject>()
                 val changedRecords = mutableMapOf<String, Stored>()
                 batch.forEach { sha ->
                     keepGoing()
@@ -101,15 +87,17 @@ object BackupEngine {
                     if (sha in have) {
                         there++
                         if (record[sha]?.metaHash != metaHash) {
-                            changedMeta.put(sha, meta)
+                            changedMeta[sha] = meta
                             changedRecords[sha] = stored
                         } else record[sha] = stored
                     } else {
                         record.remove(sha)
                         try {
-                            send(context, client, photo, sha, length.getValue(sha), partial.optLong(sha), meta, keepGoing)
+                            target.send(sha, length.getValue(sha), meta, { offset -> openAt(context, photo, offset) }, keepGoing)
                             record[sha] = stored
                             sent++
+                        } catch (e: NoRoom) {
+                            noRoom++
                         } catch (e: DamagedUpload) {
                             hashes.remove(photo.key) // read it again next time
                             failed++
@@ -119,8 +107,8 @@ object BackupEngine {
                         if (sent % 20 == 0) BackupStore.saveRecord(context, location.id, record)
                     }
                 }
-                if (changedMeta.length() > 0) {
-                    client.call("meta", JSONObject().put("metas", changedMeta))
+                if (changedMeta.isNotEmpty()) {
+                    target.updateMeta(changedMeta)
                     record.putAll(changedRecords)
                 }
                 BackupStore.saveRecord(context, location.id, record)
@@ -130,17 +118,18 @@ object BackupEngine {
         }
 
         return buildString {
-            append(if (sent == 0 && failed == 0) "Everything is backed up ($there)" else "Backed up $sent new, $there already there")
+            append(if (sent == 0 && failed == 0 && noRoom == 0) "Everything is backed up ($there)" else "Backed up $sent new, $there already there")
             if (failed > 0) append(", $failed couldn't be sent")
+            if (noRoom > 0) append(", $noRoom left out because Google Drive is nearly full")
         }
     }
 
     /**
      * Tells the location which backed-up files were deleted on the phone, so a restore leaves them
-     * out unless asked. Only when Lumora can see everything: with partial access most files would
-     * look deleted.
+     * out unless asked. Nothing is removed from the backup. Only when Lumora can see everything: with
+     * partial access most files would look deleted.
      */
-    fun reportDeleted(context: Context, client: BackupClient, location: BackupLocation, phone: PhoneLibrary,
+    fun reportDeleted(context: Context, target: BackupTarget, location: BackupLocation, phone: PhoneLibrary,
                       record: MutableMap<String, Stored>) {
         if (!PhoneLibrary.hasFullAccess(context) || phone.items.isEmpty()) return
         val keys = phone.items.mapTo(HashSet()) { it.key }
@@ -148,54 +137,15 @@ object BackupEngine {
         val files = phone.items.mapTo(HashSet()) { it.name to it.sizeBytes }
         val gone = record.filterValues { !it.gone && it.itemKey !in keys && (it.name to it.size) !in files }.keys.toList()
         gone.chunked(500).forEach { batch ->
-            client.call("gone", JSONObject().put("shas", jsonArray(batch)))
+            target.markGone(batch)
             batch.forEach { sha -> record[sha] = record.getValue(sha).copy(gone = true) }
             BackupStore.saveRecord(context, location.id, record)
         }
     }
 
-    private class DamagedUpload : IOException()
-    private class UnreadableFile : IOException()
-
-    private fun send(context: Context, client: BackupClient, photo: GalleryPhoto, sha: String, length: Long, from: Long,
-                     meta: JSONObject, keepGoing: () -> Unit) {
-        fun openAt(offset: Long): InputStream = try {
-            PhoneLibrary.openOriginal(context, photo).also { it.skipExactly(offset) }
-        } catch (e: Exception) {
-            throw UnreadableFile()
-        }
-
-        val buffer = ByteArray(minOf(length, Wire.CHUNK.toLong()).toInt())
-        var offset = from.coerceIn(0, length)
-        var moved = 0
-        var input = openAt(offset)
-        try {
-            while (offset < length) {
-                keepGoing()
-                val count = try {
-                    input.readUpTo(buffer, minOf(length - offset, buffer.size.toLong()).toInt())
-                } catch (e: IOException) {
-                    throw UnreadableFile()
-                }
-                if (count == 0) throw DamagedUpload()
-                val next = client.call("put", JSONObject().put("sha", sha).put("size", length).put("offset", offset),
-                    buffer, count).json.getLong("offset")
-                if (next != offset + count) {
-                    // The PC has a different amount than we thought: carry on from what it has.
-                    if (++moved > 3) throw DamagedUpload()
-                    input.close()
-                    input = openAt(next)
-                }
-                offset = next
-            }
-        } finally {
-            input.close()
-        }
-        try {
-            client.call("commit", JSONObject().put("sha", sha).put("size", length).put("meta", meta))
-        } catch (e: BackupRefused) {
-            if (e.code == "server") throw DamagedUpload()
-            throw e
-        }
+    private fun openAt(context: Context, photo: GalleryPhoto, offset: Long): InputStream = try {
+        PhoneLibrary.openOriginal(context, photo).also { it.skipExactly(offset) }
+    } catch (e: Exception) {
+        throw UnreadableFile()
     }
 }

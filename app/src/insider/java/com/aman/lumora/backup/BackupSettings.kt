@@ -11,9 +11,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.aman.lumora.SettingsValue
 
-/** Settings > PC backup: a row that opens the backup screen. */
+/** Settings > Backup: a row that opens the backup screen. */
 fun LazyListScope.backupSettingsItems(label: @Composable (String) -> Unit) {
-    item { label("PC backup") }
+    item { label("Backup") }
     item {
         val context = LocalContext.current
         var names by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -21,7 +21,7 @@ fun LazyListScope.backupSettingsItems(label: @Composable (String) -> Unit) {
             names = BackupStore.locations(context).map { it.name }
             onPauseOrDispose { }
         }
-        SettingsValue("Back up to your computer",
+        SettingsValue("Computer or Google Drive",
             when (names.size) { 0 -> "Not set up"; 1 -> names.first(); else -> "${names.size} locations" }) {
             context.startActivity(Intent(context, BackupActivity::class.java))
         }
