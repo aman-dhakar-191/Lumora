@@ -1,0 +1,126 @@
+name: Temporary Windows app check
+on:
+  push:
+    branches: ["feat/app-check"]
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Build signed releases with a throwaway key
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd server
+          export LUMORA_SIGNING_KEY=$(openssl rand -base64 32)
+          public=$(go run ./sign public)
+          mkdir -p ../rel ../dl
+          url=http://127.0.0.1:9000/releases.json
+          build() { go build -ldflags "-s -w -H=windowsgui -X main.version=$1 -X main.updateKey=$public -X main.releasesURL=$url" -o "$2" .; }
+          build 2.0.0 ../dl/lumora-backup.exe
+          build 2.0.1 ../rel/2.0.1.exe
+          # 2.0.2 passes the self-check and then never serves: the old program has to come back.
+          mkdir /tmp/broken && cat > /tmp/broken/main.go <<'GO'
+          package main
+
+          import (
+          	"fmt"
+          	"os"
+          )
+
+          func main() {
+          	if len(os.Args) > 1 && os.Args[1] == "-selfcheck" {
+          		fmt.Print("2.0.2")
+          		return
+          	}
+          	os.Exit(1)
+          }
+          GO
+          (cd /tmp/broken && go mod init broken >/dev/null 2>&1 && go build -o "$OLDPWD/../rel/2.0.2.exe" .)
+          go run ./sign sign 2.0.1 ../rel/2.0.1.exe > ../rel/2.0.1.sig
+          go run ./sign sign 2.0.2 ../rel/2.0.2.exe > ../rel/2.0.2.sig
+          # 2.0.3 carries the signature of another version.
+          cp ../rel/2.0.1.exe ../rel/2.0.3.exe && cp ../rel/2.0.1.sig ../rel/2.0.3.sig
+      - name: Install over 1.x, update, failed update, tampered update, uninstall
+        shell: powershell
+        env:
+          LUMORA_QUIET: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = "$env:LOCALAPPDATA\Programs\LumoraBackup\lumora-backup.exe"
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Lumora Backup.lnk"
+          $log = "$env:APPDATA\LumoraBackup\server.log"
+          $page = 'http://127.0.0.1:8766'
+          function Ver { try { (Invoke-WebRequest -UseBasicParsing "$page/version" -TimeoutSec 2).Content } catch { '' } }
+          function Check($ok, $what) { if (-not $ok) { Get-Content $log -ErrorAction SilentlyContinue | Out-Host; throw $what } else { Write-Host "ok: $what" } }
+          function Offer($version) {
+            $base = "http://127.0.0.1:9000/$version"
+            @(@{ tag_name = "server-v$version"; draft = $false; assets = @(
+              @{ name = 'lumora-backup.exe'; browser_download_url = "$base.exe" },
+              @{ name = 'lumora-backup.exe.sig'; browser_download_url = "$base.sig" }) }) |
+              ConvertTo-Json -Depth 5 | ForEach-Object { "[$($_.Trim().TrimStart('[').TrimEnd(']'))]" } |
+              Set-Content -Encoding ascii rel\releases.json
+          }
+          function CheckForUpdates {
+            $html = (Invoke-WebRequest -UseBasicParsing "$page/").Content
+            $token = [regex]::Match($html, 'name="token" value="([^"]+)"').Groups[1].Value
+            Invoke-WebRequest -UseBasicParsing -Method Post "$page/update" -Body @{ token = $token } | Out-Null
+          }
+          function WaitLog($text) { foreach ($i in 1..60) { if (Select-String -Path $log -SimpleMatch $text -Quiet) { return $true }; Start-Sleep 1 }; $false }
+
+          Offer '2.0.0'
+          $web = Start-Process python -ArgumentList '-m http.server 9000 --bind 127.0.0.1 --directory rel' -PassThru
+          # What 1.x left behind.
+          Register-ScheduledTask -TaskName 'Lumora Backup' -Action (New-ScheduledTaskAction -Execute $exe) | Out-Null
+          New-ItemProperty -Path $run -Name 'Lumora Backup' -Value "`"$exe`"" -Force | Out-Null
+
+          $p = Start-Process (Resolve-Path dl\lumora-backup.exe) -PassThru
+          Check ($p.WaitForExit(120000)) 'installer finished'
+          Check ((Ver) -eq '2.0.0') 'installed and running 2.0.0'
+          Check ((Get-ItemProperty $run).'Lumora Backup' -eq "`"$exe`" -background") 'starts at sign-in, without a window'
+          Check (Test-Path $lnk) 'in the Start menu'
+          Check (-not (Get-ScheduledTask -TaskName 'Lumora Backup' -ErrorAction SilentlyContinue)) 'old task removed'
+          $rules = @(Get-NetFirewallApplicationFilter -Program $exe | Get-NetFirewallRule)
+          Check ($rules.Count -eq 2 -and -not @($rules | Where-Object Action -ne 'Allow').Count) 'two firewall rules'
+          $html = (Invoke-WebRequest -UseBasicParsing "$page/").Content
+          $token = [regex]::Match($html, 'name="token" value="([^"]+)"').Groups[1].Value
+          Invoke-WebRequest -UseBasicParsing -Method Post "$page/add" -Body @{ token = $token; name = 'Win PC'; dir = "$env:TEMP\Lumora Backup" } | Out-Null
+          Check ((Invoke-WebRequest -UseBasicParsing "$page/").Content -match 'free on this drive') 'a location with free space'
+          # Opening the installed program again only shows the window.
+          $p = Start-Process $exe -PassThru
+          Check ($p.WaitForExit(30000) -and (Ver) -eq '2.0.0') 'second copy just exits'
+
+          Offer '2.0.1'; CheckForUpdates
+          foreach ($i in 1..60) { if ((Ver) -eq '2.0.1') { break }; Start-Sleep 1 }
+          Check ((Ver) -eq '2.0.1') 'updated itself to 2.0.1'
+          Check ((Invoke-WebRequest -UseBasicParsing "$page/").Content -match 'Win PC') 'location kept'
+
+          Offer '2.0.2'; CheckForUpdates
+          Check (WaitLog 'going back to 2.0.1') 'noticed the broken 2.0.2'
+          foreach ($i in 1..60) { if ((Ver) -eq '2.0.1') { break }; Start-Sleep 1 }
+          Check ((Ver) -eq '2.0.1') 'old program back'
+          Check ((Get-Content "$env:APPDATA\LumoraBackup\update-failed") -eq '2.0.2') 'broken version remembered'
+
+          Offer '2.0.3'; CheckForUpdates
+          Check (WaitLog 'version 2.0.3 is not signed') 'tampered 2.0.3 refused'
+          Check ((Ver) -eq '2.0.1') 'still 2.0.1'
+          Get-Content $log | Out-Host
+
+          $p = Start-Process $exe -ArgumentList '-uninstall' -PassThru
+          Check ($p.WaitForExit(60000)) 'uninstall finished'
+          Start-Sleep 8
+          Check (-not (Get-ItemProperty $run).'Lumora Backup') 'no longer starts at sign-in'
+          Check (-not (Get-Process lumora-backup -ErrorAction SilentlyContinue)) 'not running'
+          Check (-not (Get-NetFirewallRule -DisplayName 'Lumora Backup*' -ErrorAction SilentlyContinue)) 'firewall rules gone'
+          Check (-not (Test-Path $exe)) 'program gone'
+          Check (-not (Test-Path $lnk)) 'shortcut gone'
+          Check (Test-Path "$env:APPDATA\LumoraBackup\server.json") 'settings kept'
+          Stop-Process -Id $web.Id
