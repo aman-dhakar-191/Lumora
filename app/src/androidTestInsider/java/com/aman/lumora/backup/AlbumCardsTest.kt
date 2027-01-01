@@ -44,10 +44,21 @@ class AlbumCardsTest {
         return null
     }
 
+    // Exact text with something tappable around it: a plain search also matches the screen's subtitle.
     private fun click(text: String) {
-        var node = find(text)
-        while (node != null && !node.isClickable) node = node.parent
-        assertTrue("can't tap $text", node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+        var target: AccessibilityNodeInfo? = null
+        for (attempt in 1..30) {
+            target = instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(text).orEmpty()
+                .filter { it.text?.toString() == text }
+                .firstNotNullOfOrNull { match ->
+                    var node: AccessibilityNodeInfo? = match
+                    while (node != null && !node.isClickable) node = node.parent
+                    node
+                }
+            if (target != null) break
+            Thread.sleep(500)
+        }
+        assertTrue("can't tap $text", target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
         Thread.sleep(1_500)
     }
 
