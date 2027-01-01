@@ -161,7 +161,7 @@ func TestBackupAndRestore(t *testing.T) {
 
 	// The index survives a restart.
 	again, err := openStore(dir)
-	if err != nil || again.Count() != 2 || !again.items[sum(other)].Gone {
+	if kept, _ := again.Count(); err != nil || kept != 2 || !again.items[sum(other)].Gone {
 		t.Fatalf("reopen: %v", err)
 	}
 }
@@ -206,13 +206,85 @@ func TestNoDeleteRequest(t *testing.T) {
 	_, _, p, dir := setup(t)
 	data := []byte("keep me")
 	upload(t, p, data, map[string]any{"name": "a.jpg"})
-	for _, op := range []string{"delete", "remove", "wipe"} {
+	for _, op := range []string{"delete", "purge", "wipe"} {
 		if out, _ := p.call(map[string]any{"op": op, "sha": sum(data)}, nil); out["error"] == nil {
 			t.Fatal(op, "answered without an error")
 		}
 	}
 	if _, err := os.Stat(filepath.Join(dir, "files", "a.jpg")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBin(t *testing.T) {
+	s, loc, p, dir := setup(t)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	keep, drop := []byte("keep me"), []byte("clutter")
+	upload(t, p, keep, map[string]any{"name": "a.jpg", "path": "DCIM/Camera"})
+	upload(t, p, drop, map[string]any{"name": "b.jpg", "path": "Pictures/Memes"})
+	onPC := filepath.Join(dir, "files", "Pictures", "Memes", "b.jpg")
+
+	// Removing needs the owner's yes on the PC, like a restore.
+	remove := map[string]any{"op": "remove", "shas": []string{sum(drop)}}
+	if out, _ := p.call(remove, nil); out["error"] != "approval" {
+		t.Fatal(out)
+	}
+	p.call(map[string]any{"op": "restoreAsk"}, nil)
+	s.Decide(p.who, true)
+	if out, _ := p.call(remove, nil); out["error"] != nil {
+		t.Fatal(out)
+	}
+	count := func(bin bool) int {
+		out, _ := p.call(map[string]any{"op": "list", "after": 0, "bin": bin}, nil)
+		return len(out["items"].([]any))
+	}
+	// A phone that doesn't know about the bin never sees what is in it.
+	if count(false) != 1 || count(true) != 2 {
+		t.Fatal("list", count(false), count(true))
+	}
+
+	store, err := s.cfg.store(loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.Purge(now.Add(29 * 24 * time.Hour)); n != 0 || err != nil {
+		t.Fatal("purged early", n, err)
+	}
+	if out, _ := p.call(map[string]any{"op": "bringBack", "shas": []string{sum(drop)}}, nil); out["error"] != nil {
+		t.Fatal(out)
+	}
+	if n, _ := store.Purge(now.Add(40 * 24 * time.Hour)); n != 0 || count(false) != 2 {
+		t.Fatal("brought back and still purged", n)
+	}
+
+	// The phone having it again also takes it out.
+	p.call(remove, nil)
+	p.call(map[string]any{"op": "have", "shas": []string{sum(drop)}}, nil)
+	if count(false) != 2 {
+		t.Fatal("have left it in the bin")
+	}
+
+	p.call(remove, nil)
+	if n, err := store.Purge(now.Add(31 * 24 * time.Hour)); n != 1 || err != nil {
+		t.Fatal("purge", n, err)
+	}
+	if _, err := os.Stat(onPC); !os.IsNotExist(err) {
+		t.Fatal("still on disk", err)
+	}
+	if _, err := os.Stat(filepath.Dir(onPC)); !os.IsNotExist(err) {
+		t.Fatal("empty folder left", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "files", "DCIM", "Camera", "a.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	// And the index agrees after a restart.
+	again, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept, binned := again.Count(); kept != 1 || binned != 0 {
+		t.Fatal(kept, binned)
 	}
 }
 

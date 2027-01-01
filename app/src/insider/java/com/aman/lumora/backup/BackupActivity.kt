@@ -1,4 +1,4 @@
-// Settings > PC backup: the locations, what goes to each, and the Restore button.
+// Settings > Backup: the locations (computers and Google Drive), what goes to each, and the Restore button.
 package com.aman.lumora.backup
 
 import android.Manifest
@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.format.Formatter
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -47,7 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** How far one location is behind. */
-private data class Counts(val selected: Int, val backedUp: Int)
+private data class Counts(val selected: Int, val backedUp: Int, val waitingBytes: Long)
 
 class BackupActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -86,6 +87,8 @@ class BackupActivity : ComponentActivity() {
         var pairing by remember { mutableStateOf(false) }
         var message by remember { mutableStateOf<String?>(null) }
         var includeDeleted by remember { mutableStateOf(false) }
+        var cleaning by remember { mutableStateOf<String?>(null) }
+        var drive by remember { mutableStateOf<DriveSetup?>(null) }
         var allowed by remember { mutableStateOf(permitted()) }
 
         val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -105,7 +108,8 @@ class BackupActivity : ComponentActivity() {
                 phone to loaded.associate { location ->
                     val record = BackupStore.record(context, location.id)
                     val selected = phone.selected(location)
-                    location.id to Counts(selected.size, selected.count { phone.cached(it, hashes)?.sha in record.keys })
+                    val waiting = selected.filterNot { phone.cached(it, hashes)?.sha in record.keys }
+                    location.id to Counts(selected.size, selected.size - waiting.size, waiting.sumOf { it.sizeBytes })
                 }
             }
             library = phone
@@ -158,6 +162,25 @@ class BackupActivity : ComponentActivity() {
             work()
         }
 
+        val connectDrive = rememberDrivePermission(onMessage = { pairing = false; message = it }) { result ->
+            scope.launch {
+                try {
+                    drive = readDrive(result)
+                } catch (e: Exception) {
+                    message = e.message ?: "Couldn't reach Google Drive"
+                } finally {
+                    pairing = false
+                }
+            }
+        }
+
+        val cleaned = locations?.firstOrNull { it.id == cleaning }
+        BackHandler(cleaned != null) { cleaning = null }
+        if (cleaned != null) {
+            CleanupScreen(cleaned, onBack = { cleaning = null; version++ })
+            return
+        }
+
         val current = locations?.firstOrNull { it.id == open }
         BackHandler(current != null) { open = null }
         if (current != null) {
@@ -168,6 +191,7 @@ class BackupActivity : ComponentActivity() {
                     version++
                 },
                 onBackUp = { start { BackupService.backUp(context, current.id) } },
+                onCleanUp = { start { cleaning = current.id } },
                 onRemove = {
                     BackupStore.remove(context, current.id)
                     open = null
@@ -177,13 +201,13 @@ class BackupActivity : ComponentActivity() {
         }
 
         Column(Modifier.fillMaxSize()) {
-            PickerTopBar("PC backup", "Copies of your photos on your own computers", onBack = { finish() })
+            PickerTopBar("Backup", "Copies of your photos on your computer or in Google Drive", onBack = { finish() })
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (status.running) item { Progress(status) }
                 val note = message ?: status.result.takeIf { it.isNotBlank() }
                 if (note != null && !status.running) item { Note(note) }
-                if (pairing) item { Note("Pairing…") }
+                if (pairing) item { Note("Connecting…") }
                 if (!allowed && !locations.isNullOrEmpty()) item {
                     Column {
                         Note("Backup needs all photos and videos, and their locations. Without locations the copies would lose where they were taken.")
@@ -197,7 +221,7 @@ class BackupActivity : ComponentActivity() {
                 }
                 item { SectionLabel("Locations") }
                 if (locations?.isEmpty() == true) item {
-                    Note("Run Lumora Backup on your PC, choose Pair a phone there, then add it here.")
+                    Note("Add Google Drive, or run Lumora Backup on your PC, choose Pair a phone there and add it here.")
                 }
                 items(locations.orEmpty(), key = { it.id }) { location ->
                     val c = counts[location.id]
@@ -208,11 +232,13 @@ class BackupActivity : ComponentActivity() {
                             c.selected == c.backedUp -> "All backed up"
                             else -> "${c.selected - c.backedUp} waiting"
                         }) { open = location.id }
+                        if (location.isDrive) Text(location.account, color = LumoraColors.TextMuted,
+                            fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 4.dp))
                         if (location.lastMessage.isNotBlank()) Text(location.lastMessage, color = LumoraColors.TextMuted,
                             fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 4.dp))
                     }
                 }
-                item { SettingsValue("Add a backup location", "Scan its code") { adding = true } }
+                item { SettingsValue("Add a backup location", "Drive or PC") { adding = true } }
                 if (!locations.isNullOrEmpty()) {
                     item {
                         Button(onClick = { start { BackupService.backUp(context) } }, enabled = !status.running,
@@ -236,8 +262,22 @@ class BackupActivity : ComponentActivity() {
         }
 
         if (adding) ActionSheet("Add a backup location", onDismiss = { adding = false }) {
+            SheetChoice("Google Drive", false) {
+                adding = false
+                pairing = true
+                message = null
+                connectDrive("")
+            }
             SheetChoice("Scan the code on the PC", false) { adding = false; scan() }
             SheetChoice("Type or paste the code", false) { adding = false; typing = true }
+        }
+        drive?.let { setup ->
+            DrivePassphraseDialog(setup, onDismiss = { drive = null }) { added ->
+                drive = null
+                message = "Google Drive is connected. Nothing is uploaded until you tap Back up now or turn on automatic backup."
+                version++
+                if (!permitted()) permissions.launch(neededPermissions())
+            }
         }
         if (typing) {
             var text by remember { mutableStateOf("") }
@@ -266,12 +306,39 @@ class BackupActivity : ComponentActivity() {
         onBack: () -> Unit,
         onChange: ((BackupLocation) -> BackupLocation) -> Unit,
         onBackUp: () -> Unit,
+        onCleanUp: () -> Unit,
         onRemove: () -> Unit
     ) {
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        var signIn by remember(location.id) { mutableStateOf(false) }
+        var checked by remember(location.id) { mutableIntStateOf(0) }
+        val allowDrive = rememberDrivePermission(onMessage = { signIn = true }) { result ->
+            scope.launch {
+                runCatching { DriveAuth.tokenOf(result) }.onSuccess { checked++ }
+            }
+        }
         var about by remember(location.id) { mutableStateOf("Checking…") }
         var choosing by remember { mutableStateOf(false) }
         var removing by remember { mutableStateOf(false) }
-        LaunchedEffect(location.id) {
+        LaunchedEffect(location.id, checked, status.running) {
+            if (location.isDrive) {
+                if (status.running) return@LaunchedEffect
+                about = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val quota = BackupTargets.drive(context, location).quota()
+                        signIn = false
+                        val limit = quota.limit
+                        val free = quota.free
+                        if (limit == null || free == null) quota.email
+                        else "${quota.email} · ${Formatter.formatShortFileSize(context, free)} free of ${Formatter.formatShortFileSize(context, limit)}"
+                    }.getOrElse {
+                        signIn = it is DriveSignInNeeded
+                        it.message ?: "Not reachable right now"
+                    }
+                }
+                return@LaunchedEffect
+            }
             about = withContext(Dispatchers.IO) {
                 runCatching {
                     val info = location.client().connect()
@@ -293,9 +360,21 @@ class BackupActivity : ComponentActivity() {
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (status.running) item { Progress(status) }
                 else if (status.result.isNotBlank()) item { Note(status.result) }
-                counts?.let { c -> item { Note("${c.backedUp} of ${c.selected} backed up") } }
+                counts?.let { c ->
+                    item {
+                        Note("${c.backedUp} of ${c.selected} backed up" +
+                            if (c.waitingBytes > 0) " · ${Formatter.formatShortFileSize(context, c.waitingBytes)} waiting" else "")
+                    }
+                }
+                if (signIn) item {
+                    Button(onClick = { allowDrive(location.account) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Text("Connect Google Drive again")
+                    }
+                }
                 item {
-                    SettingsSwitch("Back up automatically", "Now and then while the phone is charging on Wi-Fi.", location.auto) { on ->
+                    SettingsSwitch("Back up automatically", if (location.isDrive)
+                        "Now and then while charging on Wi-Fi. Drive's space is shared with Gmail and Photos."
+                    else "Now and then while the phone is charging on Wi-Fi.", location.auto) { on ->
                         onChange { it.copy(auto = on) }
                     }
                 }
@@ -310,6 +389,10 @@ class BackupActivity : ComponentActivity() {
                     Button(onClick = onBackUp, enabled = !status.running, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text("Back up now")
                     }
+                }
+                item { SettingsValue("Clean up this backup", "Review") { onCleanUp() } }
+                if (location.isDrive) item {
+                    Note("Files are locked on this phone before they go to Drive. 500 MB is always left free, so Gmail keeps working.")
                 }
                 item {
                     TextButton(onClick = { removing = true }, modifier = Modifier.fillMaxWidth()) {
@@ -342,7 +425,10 @@ class BackupActivity : ComponentActivity() {
         if (removing) AlertDialog(
             onDismissRequest = { removing = false },
             title = { Text("Remove ${location.name}?") },
-            text = { Text("This phone stops backing up there. The copies on the PC stay.") },
+            text = {
+                Text(if (location.isDrive) "This phone stops backing up there. The Lumora Backup folder stays in your Google Drive."
+                    else "This phone stops backing up there. The copies on the PC stay.")
+            },
             confirmButton = { DangerButton("Remove") { removing = false; onRemove() } },
             dismissButton = { TextButton(onClick = { removing = false }) { Text("Cancel") } }
         )

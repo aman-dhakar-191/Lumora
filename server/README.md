@@ -1,7 +1,7 @@
 # Lumora Backup
 
 Keeps copies of your phone's photos and videos on your own Windows PC. The phone side is
-Settings > PC backup in Lumora (Insider build).
+Settings > Backup in Lumora (Insider build).
 
 ## Install
 
@@ -10,7 +10,7 @@ Settings > PC backup in Lumora (Insider build).
    may warn first: choose **More info > Run anyway**.
 3. The setup page opens at <http://127.0.0.1:8766> (it can only be opened on the PC itself). Add a location:
    a name and a folder, on this PC or a plugged-in drive.
-4. Tap **Pair a phone**. On the phone: Lumora > Settings > PC backup > Add a backup location > Scan.
+4. Tap **Pair a phone**. On the phone: Lumora > Settings > Backup > Add a backup location > Scan.
 
 It starts when you sign in to Windows. Uploads wait while the PC is asleep or signed out.
 Turn on BitLocker or Device encryption for the drive, and keep a second copy of the folder elsewhere:
@@ -38,6 +38,11 @@ keeping big video backups to home Wi-Fi or USB.
 Optional outer lock: put a Cloudflare Access application on the hostname with a **Service Auth** policy, and
 paste the service token's ID and secret on the setup page before pairing.
 
+## Update
+
+Download the newest zip, unzip it and run `install.cmd` again. Your locations, paired phones and backed-up files
+stay as they are.
+
 ## What is where
 
 - Photos: `<location folder>\files\<the phone's folders>`, as ordinary files. `index.jsonl` beside them records
@@ -49,8 +54,11 @@ paste the service token's ID and secret on the setup page before pairing.
 - Each file is known by its SHA-256, so it is stored once per location, whatever it is called.
 - Each phone gets its own key at pairing (from the one-time QR code). Every request and answer is AES-256-GCM
   sealed with it (`wire.go`). Removing the phone on the setup page ends its access.
-- There is no request that deletes a backed-up file. A deletion on the phone only marks it, and Restore skips
-  marked files unless asked.
+- Deleting on the phone never deletes from the backup. It only marks the file, and Restore skips marked files
+  unless asked.
+- To clear clutter, use **Clean up** on the phone. What you remove there waits 30 days in a bin, where it can be
+  brought back (on the phone, or with **Bring them all back** on the setup page), and is then deleted for good.
+  Removing needs the same Approve click on the PC as a restore.
 - Restore can require an Approve click on the PC (on by default, per location).
 
 ## Develop

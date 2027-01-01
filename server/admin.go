@@ -58,17 +58,20 @@ textarea{width:100%;height:80px;background:#0f1118;color:#a8acbd;border:1px soli
 <h1>Lumora Backup</h1>
 {{with .Error}}<p class="warn">{{.}}</p>{{end}}
 {{if .QR}}<section><h2>Pair a phone with {{.QRName}}</h2>
-<p>On the phone: Lumora, Settings, PC backup, Add a backup location. The code works once, for 10 minutes. Don't share a picture of it.</p>
+<p>On the phone: Lumora, Settings, Backup, Add a backup location. The code works once, for 10 minutes. Don't share a picture of it.</p>
 <img src="{{.QR}}" alt="Pairing code">
 <details><summary class="muted">Camera not working? Type or paste this instead</summary><textarea readonly>{{.QRText}}</textarea></details>
 <p><a href="/" style="color:#c5a6ff">Done</a></p></section>{{end}}
-{{range .Waiting}}<section><h2>{{.Device}} wants to restore from {{.Location}}</h2>
-<p class="muted">Approve only if you just tapped Restore on that phone. It lasts one hour.</p>
+{{range .Waiting}}<section><h2>{{.Device}} wants to restore from or clean up {{.Location}}</h2>
+<p class="muted">Approve only if you just tapped Restore or Clean up on that phone. It lasts one hour, and lets the phone
+read the backup and move files to the bin.</p>
 <form method="post" action="/decide"><input type="hidden" name="token" value="{{$.Token}}"><input type="hidden" name="device" value="{{.ID}}"><input type="hidden" name="yes" value="1"><button>Approve</button></form>
 <form method="post" action="/decide"><input type="hidden" name="token" value="{{$.Token}}"><input type="hidden" name="device" value="{{.ID}}"><button class="quiet">Don't approve</button></form>
 </section>{{end}}
 {{range .Locations}}<section><h2>{{.Name}}</h2>
 <div class="muted">{{.Dir}} · {{.State}}</div>
+{{if .Binned}}<p class="muted">{{.Binned}} removed on a phone and waiting in the bin. Each is deleted for good 30 days after it was removed.
+<form method="post" action="/unremove"><input type="hidden" name="token" value="{{$.Token}}"><input type="hidden" name="id" value="{{.ID}}"><button class="quiet">Bring them all back</button></form></p>{{end}}
 {{range .Devices}}<p>{{.Name}} <span class="muted">last seen {{.Seen}}</span>
 <form method="post" action="/unpair" onsubmit="return confirm('Remove this phone? It can no longer back up or restore.')"><input type="hidden" name="token" value="{{$.Token}}"><input type="hidden" name="device" value="{{.ID}}"><button class="quiet">Remove</button></form></p>{{end}}
 <form method="post" action="/location"><input type="hidden" name="token" value="{{$.Token}}"><input type="hidden" name="id" value="{{.ID}}">
@@ -105,6 +108,7 @@ type locationView struct {
 	ID, Name, Dir, State              string
 	Receive, Restore, RestoreApproval bool
 	Devices                           []deviceView
+	Binned                            int
 }
 type waitingView struct{ ID, Device, Location string }
 
@@ -165,6 +169,19 @@ func (s *Server) adminHandler(port int) http.Handler {
 		}
 		s.cfg.AccessClientID = id
 		return s.cfg.save()
+	}))
+	mux.HandleFunc("POST /unremove", a.post(func(r *http.Request) error {
+		s.cfg.mu.Lock()
+		l := s.cfg.location(r.PostFormValue("id"))
+		s.cfg.mu.Unlock()
+		if l == nil {
+			return fmt.Errorf("no such location")
+		}
+		st, err := s.cfg.store(l)
+		if err != nil {
+			return err
+		}
+		return st.BringBack(st.Binned())
 	}))
 	mux.HandleFunc("POST /unpair", a.post(func(r *http.Request) error { return s.cfg.removeDevice(r.PostFormValue("device")) }))
 	mux.HandleFunc("POST /decide", a.post(func(r *http.Request) error {
@@ -243,14 +260,18 @@ func (a *admin) render(w http.ResponseWriter, data adminData) {
 	cfg.mu.Unlock()
 	for _, l := range locations {
 		state := "not available (is the drive plugged in?)"
+		binned := 0
 		if st, err := cfg.store(l); err == nil {
-			state = fmt.Sprintf("%d files", st.Count())
+			var kept int
+			kept, binned = st.Count()
+			state = fmt.Sprintf("%d files", kept)
 			if free, err := freeBytes(l.Dir); err == nil {
 				state += fmt.Sprintf(" · %.0f GB free", float64(free)/(1<<30))
 			}
 		}
 		cfg.mu.Lock()
-		v := locationView{ID: l.ID, Name: l.Name, Dir: l.Dir, State: state, Receive: l.Receive, Restore: l.Restore, RestoreApproval: l.RestoreApproval}
+		v := locationView{ID: l.ID, Name: l.Name, Dir: l.Dir, State: state, Receive: l.Receive, Restore: l.Restore, RestoreApproval: l.RestoreApproval,
+			Binned: binned}
 		for _, d := range l.Devices {
 			seen := "never"
 			if d.LastSeen > 0 {

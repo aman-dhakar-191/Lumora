@@ -48,6 +48,7 @@ func main() {
 		log.Fatalf("port %d: %v", cfg.Port, err)
 	}
 	go discover(cfg, cfg.Port)
+	go emptyBins(cfg)
 	go func() {
 		admin := &http.Server{Handler: server.adminHandler(cfg.AdminPort), ReadHeaderTimeout: 10 * time.Second}
 		log.Fatal(admin.Serve(adminListener))
@@ -56,6 +57,33 @@ func main() {
 	api := &http.Server{Handler: server.handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 5 * time.Minute,
 		WriteTimeout: 5 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10}
 	log.Fatal(api.Serve(listener))
+}
+
+// emptyBins deletes, now and every few hours, what has waited out its time in a bin.
+func emptyBins(cfg *Config) {
+	for {
+		purgeAll(cfg, time.Now())
+		time.Sleep(6 * time.Hour)
+	}
+}
+
+func purgeAll(cfg *Config, now time.Time) {
+	cfg.mu.Lock()
+	locations := append([]*Location{}, cfg.Locations...)
+	cfg.mu.Unlock()
+	for _, l := range locations {
+		st, err := cfg.store(l)
+		if err != nil {
+			continue // the drive is unplugged
+		}
+		n, err := st.Purge(now)
+		if err != nil {
+			log.Printf("%s: emptying the bin: %v", l.Name, err)
+		}
+		if n > 0 {
+			log.Printf("%s: deleted %d files that were in the bin for %d days", l.Name, n, binDays)
+		}
+	}
 }
 
 // tee writes to every writer, carrying on when one fails (there is no stderr without a console).

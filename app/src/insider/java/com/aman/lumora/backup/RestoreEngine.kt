@@ -22,8 +22,6 @@ import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-private class RemoteFile(val sha: String, val size: Long, val gone: Boolean, val meta: JSONObject)
-
 private class Restored(val key: String, val albums: List<String>, val folder: String)
 
 private class CantHide : IOException()
@@ -45,22 +43,24 @@ object RestoreEngine {
         var reached = 0
 
         try {
-            locations.forEach { location ->
+            // A computer first: it is quicker and uses no internet data.
+            locations.sortedBy { it.isDrive }.forEach { location ->
                 keepGoing()
                 try {
                     progress("Looking for ${location.name}", 0, 0)
-                    val client = location.client()
-                    val info = client.connect()
-                    BackupStore.update(context, location.id) { it.copy(urls = client.knownUrls) }
-                    if (!info.optBoolean("online") || !info.optBoolean("restore", true)) {
-                        notes += "${location.name} can't restore right now"
+                    val target = BackupTargets.open(context, location)
+                    val can = target.connect()
+                    can.noRestore?.let {
+                        notes += it
                         return@forEach
                     }
                     val record = BackupStore.record(context, location.id)
                     // What was deleted here since the last backup counts as deleted too.
-                    if (info.optBoolean("receive", true)) BackupEngine.reportDeleted(context, client, location, phone, record)
-                    waitForApproval(client, location, keepGoing, progress)
-                    val remote = list(client, keepGoing).filter { (includeDeleted || !it.gone) && it.sha !in handled }
+                    if (can.takesChanges) BackupEngine.reportDeleted(context, target, location, phone, record)
+                    target.prepareRestore(keepGoing, progress)
+                    // What the owner removed from the backup stays out.
+                    val remote = target.list(keepGoing)
+                        .filter { !it.binned && (includeDeleted || !it.gone) && it.sha !in handled }
                     reached++
 
                     // Only files of a size the location has need reading to know whether they're here.
@@ -80,17 +80,14 @@ object RestoreEngine {
                         keepGoing()
                         progress("Restoring from ${location.name}", index, missing.size)
                         try {
-                            val result = fetch(context, client, file, keepGoing)
+                            val result = fetch(context, target, file, keepGoing)
                             if (result.second) relocated++
                             restored += result.first
                             handled += file.sha
                             record[file.sha] = Stored(result.first.key, result.third, file.size, "")
                         } catch (e: CantHide) {
                             notHidden++
-                        } catch (e: BackupRefused) {
-                            if (e.code == "approval" || e.code == "disabled") throw e
-                            failed++
-                        } catch (e: BackupUnreachable) {
+                        } catch (e: LocationDown) {
                             throw e
                         } catch (e: IOException) {
                             failed++
@@ -123,46 +120,19 @@ object RestoreEngine {
         }
     }
 
-    private fun waitForApproval(client: BackupClient, location: BackupLocation, keepGoing: () -> Unit,
-                                progress: (String, Int, Int) -> Unit) {
-        val until = System.currentTimeMillis() + 10 * 60_000
-        while (client.call("restoreAsk").json.optString("status") != "approved") {
-            keepGoing()
-            progress("Approve the restore on ${location.name}", 0, 0)
-            if (System.currentTimeMillis() > until) throw BackupRefused("approval", "The restore wasn't approved on the PC.")
-            Thread.sleep(3_000)
-        }
-    }
-
-    private fun list(client: BackupClient, keepGoing: () -> Unit): List<RemoteFile> {
-        val out = mutableListOf<RemoteFile>()
-        var after = 0
-        while (after >= 0) {
-            keepGoing()
-            val json = client.call("list", JSONObject().put("after", after)).json
-            val items = json.getJSONArray("items")
-            for (i in 0 until items.length()) {
-                val o = items.getJSONObject(i)
-                out += RemoteFile(o.getString("sha"), o.getLong("size"), o.optBoolean("gone"), o.getJSONObject("meta"))
-            }
-            after = json.getInt("next")
-        }
-        return out
-    }
-
     /** Downloads into [out] and checks the bytes are the ones that were backed up. */
-    private fun download(client: BackupClient, file: RemoteFile, out: OutputStream, keepGoing: () -> Unit) {
+    private fun download(target: BackupTarget, file: RemoteFile, out: OutputStream, keepGoing: () -> Unit) {
         val digest = MessageDigest.getInstance("SHA-256")
-        var offset = 0L
-        while (offset < file.size) {
-            keepGoing()
-            val part = client.call("get", JSONObject().put("sha", file.sha).put("offset", offset).put("length", Wire.CHUNK)).payload
-            if (part.isEmpty()) break
-            digest.update(part)
-            out.write(part)
-            offset += part.size
-        }
-        if (offset != file.size || Wire.hex(digest.digest()) != file.sha) throw IOException("The file arrived damaged")
+        var length = 0L
+        target.download(file, object : OutputStream() {
+            override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                digest.update(b, off, len)
+                length += len
+                out.write(b, off, len)
+            }
+        }, keepGoing)
+        if (length != file.size || Wire.hex(digest.digest()) != file.sha) throw IOException("The file arrived damaged")
     }
 
     /**
@@ -186,7 +156,7 @@ object RestoreEngine {
         .take(8).joinToString("/")
 
     /** Writes one file back. Returns it, whether it had to go somewhere else, and its name. */
-    private fun fetch(context: Context, client: BackupClient, file: RemoteFile, keepGoing: () -> Unit): Triple<Restored, Boolean, String> {
+    private fun fetch(context: Context, target: BackupTarget, file: RemoteFile, keepGoing: () -> Unit): Triple<Restored, Boolean, String> {
         val types = MimeTypeMap.getSingleton()
         val (name, mime) = safeName(file.meta.optString("name"), file.meta.optString("mime"),
             types::getMimeTypeFromExtension, types::getExtensionFromMimeType)
@@ -205,8 +175,8 @@ object RestoreEngine {
             elsewhere = true
         }
 
-        val uri = if (direct) writeFile(context, client, file, folder, name, mime, modified, hidden, keepGoing)
-        else insert(context, client, file, folder, name, mime, video, modified, keepGoing)
+        val uri = if (direct) writeFile(context, target, file, folder, name, mime, modified, hidden, keepGoing)
+        else insert(context, target, file, folder, name, mime, video, modified, keepGoing)
         val id = runCatching { ContentUris.parseId(uri) }.getOrDefault(-1L)
         // A hidden album's files aren't in the media library; Lumora knows them by their path.
         val key = if (uri.scheme == "file") "file:${uri.path}" else if (video) "ms:video:$id" else "ms:$id"
@@ -214,7 +184,7 @@ object RestoreEngine {
     }
 
     /** With All files access: any folder, keeping the file's date. */
-    private fun writeFile(context: Context, client: BackupClient, file: RemoteFile, folder: String, name: String, mime: String,
+    private fun writeFile(context: Context, target: BackupTarget, file: RemoteFile, folder: String, name: String, mime: String,
                           modified: Long, hidden: Boolean, keepGoing: () -> Unit): Uri {
         val root = Environment.getExternalStorageDirectory()
         val dir = File(root, folder)
@@ -228,7 +198,7 @@ object RestoreEngine {
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Couldn't make $folder")
         val temp = File(dir, ".lumora-restore-${file.sha.take(16)}")
         try {
-            temp.outputStream().use { download(client, file, it, keepGoing) }
+            temp.outputStream().use { download(target, file, it, keepGoing) }
             val dot = name.lastIndexOf('.')
             var target = File(dir, name)
             var n = 1
@@ -255,7 +225,7 @@ object RestoreEngine {
         }
     }
 
-    private fun insert(context: Context, client: BackupClient, file: RemoteFile, folder: String, name: String, mime: String,
+    private fun insert(context: Context, target: BackupTarget, file: RemoteFile, folder: String, name: String, mime: String,
                        video: Boolean, modified: Long, keepGoing: () -> Unit): Uri {
         val resolver = context.contentResolver
         val collection = if (video) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -270,7 +240,7 @@ object RestoreEngine {
         val uri = resolver.insert(collection, values) ?: throw IOException("Android didn't let Lumora add $name")
         var finished = false
         try {
-            (resolver.openOutputStream(uri) ?: throw IOException("Couldn't write $name")).use { download(client, file, it, keepGoing) }
+            (resolver.openOutputStream(uri) ?: throw IOException("Couldn't write $name")).use { download(target, file, it, keepGoing) }
             resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
             finished = true
             return uri

@@ -8,7 +8,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** A paired location and the owner's rules for it. */
+/**
+ * A location and the owner's rules for it: a paired PC, or a folder in Google Drive. For Drive, [key] is the
+ * backup's own key (opened once with the passphrase) and [deviceId] and [urls] are empty.
+ */
 data class BackupLocation(
     val id: String,
     val name: String,
@@ -24,9 +27,19 @@ data class BackupLocation(
     /** `path:<folder>` for phone folders (hidden albums too), `lumora:<id>` for Lumora albums. */
     val chosen: Set<String> = emptySet(),
     val lastRun: Long = 0L,
-    val lastMessage: String = ""
+    val lastMessage: String = "",
+    val kind: String = PC,
+    /** Drive only: the Google account and the folder. */
+    val account: String = "",
+    val folderId: String = ""
 ) {
+    val isDrive: Boolean get() = kind == DRIVE
     fun client() = BackupClient(deviceId, key, Endpoint(id, urls, accessId, accessSecret))
+
+    companion object {
+        const val PC = "pc"
+        const val DRIVE = "drive"
+    }
 }
 
 /** What is known to be on a location, per file hash. */
@@ -64,7 +77,8 @@ object BackupStore {
             BackupLocation(o.getString("id"), o.getString("name"), o.getString("device"), Wire.fromBase64(o.getString("key")),
                 o.getJSONArray("urls").strings(), o.optString("accessId"), o.optString("accessSecret"),
                 o.optBoolean("auto", true), o.optBoolean("everything", true), o.optJSONArray("chosen").strings().toSet(),
-                o.optLong("lastRun"), o.optString("lastMessage"))
+                o.optLong("lastRun"), o.optString("lastMessage"), o.optString("kind", BackupLocation.PC),
+                o.optString("account"), o.optString("folder"))
         }
     }
 
@@ -74,7 +88,8 @@ object BackupStore {
                 put(JSONObject().put("id", l.id).put("name", l.name).put("device", l.deviceId).put("key", Wire.base64(l.key))
                     .put("urls", JSONArray(l.urls)).put("accessId", l.accessId).put("accessSecret", l.accessSecret)
                     .put("auto", l.auto).put("everything", l.everything).put("chosen", JSONArray(l.chosen.toList()))
-                    .put("lastRun", l.lastRun).put("lastMessage", l.lastMessage))
+                    .put("lastRun", l.lastRun).put("lastMessage", l.lastMessage).put("kind", l.kind)
+                    .put("account", l.account).put("folder", l.folderId))
             }
         }))
     }
@@ -91,10 +106,11 @@ object BackupStore {
         save(context, locations(context).map { if (it.id == id) change(it) else it })
     }
 
-    /** Forgets a location on this phone. Nothing on the PC changes. */
+    /** Forgets a location on this phone. Nothing in the backup changes. */
     fun remove(context: Context, id: String) = synchronized(lock) {
         save(context, locations(context).filterNot { it.id == id })
         File(dir(context), "record-$id.lmr").delete()
+        File(dir(context), "uploads-$id.lmr").delete()
         Unit
     }
 
@@ -116,6 +132,28 @@ object BackupStore {
                     put(sha, JSONArray().put(s.itemKey).put(s.name).put(s.size).put(s.metaHash).put(s.gone))
                 }
             })
+        }
+    }
+
+    /** Half-finished Drive uploads, so a long video carries on where it stopped. */
+    fun uploadSessions(context: Context, location: String): UploadSessions = object : UploadSessions {
+        private val name = "uploads-$location.lmr"
+        private fun all() = read(context, name) ?: JSONObject()
+
+        override fun get(sha: String): UploadSession? = synchronized(lock) {
+            all().optJSONObject(sha)?.let {
+                UploadSession(it.getString("address"), Wire.fromBase64(it.getString("salt")), it.getLong("started"), it.getLong("length"))
+            }
+        }
+
+        override fun put(sha: String, session: UploadSession) = synchronized(lock) {
+            write(context, name, all().put(sha, JSONObject().put("address", session.address).put("salt", Wire.base64(session.salt))
+                .put("started", session.started).put("length", session.length)))
+        }
+
+        override fun remove(sha: String) = synchronized(lock) {
+            val json = all()
+            if (json.remove(sha) != null) write(context, name, json)
         }
     }
 
