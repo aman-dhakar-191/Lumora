@@ -59,6 +59,7 @@ class ReminderRunTest {
         BackupReminder.check(context)
         assertEquals("2 photos and videos to back up", title())
         manager.cancel(4_703)
+        assertNull(title()) // Android removes it a moment after being asked
         BackupReminder.check(context)
         assertNull(title())
         insert("c.jpg", Color.GREEN)
@@ -67,6 +68,7 @@ class ReminderRunTest {
 
         // The scheduled job does the same on its own.
         manager.cancel(4_703)
+        assertNull(title()) // Android removes it a moment after being asked
         insert("d.jpg", Color.YELLOW)
         instrumentation.uiAutomation.executeShellCommand("cmd jobscheduler run -f ${context.packageName} 4712").close()
         Thread.sleep(8_000)
