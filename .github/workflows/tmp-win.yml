@@ -1,0 +1,55 @@
+name: Temporary Windows installer check
+on:
+  push:
+    branches: ["feat/installer-check"]
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Build the package
+        shell: bash
+        run: |
+          cd server && mkdir dist
+          go build -trimpath -ldflags "-s -w -H=windowsgui" -o dist/lumora-backup.exe .
+          cp windows/install.cmd windows/install.ps1 windows/uninstall.ps1 README.md dist/
+      - name: Install over an old setup, update, uninstall, and a blocked port
+        shell: powershell
+        run: |
+          cd server\dist
+          $exe = "$env:LOCALAPPDATA\Programs\LumoraBackup\lumora-backup.exe"
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          Write-Host "explorer processes: $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count)"
+          # What version 1.1.0 left behind, plus a dismissed firewall question.
+          Register-ScheduledTask -TaskName 'Lumora Backup' -Action (New-ScheduledTaskAction -Execute $exe) | Out-Null
+          New-NetFirewallRule -DisplayName 'lumora-backup' -Direction Inbound -Action Block -Program $exe | Out-Null
+          function Install { ("" | powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 *>&1 | Out-String) }
+          foreach ($round in 1, 2) {
+            $out = Install; Write-Host $out
+            if ($out -notmatch 'is running as') { throw "round $round did not report running" }
+            if ($out -match 'firewall rule was not added|Install failed') { throw "round $round had a problem" }
+            if ((Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8766/).StatusCode -ne 200) { throw 'no page' }
+            if (Get-ScheduledTask -TaskName 'Lumora Backup' -ErrorAction SilentlyContinue) { throw 'old task left' }
+            $rules = @(Get-NetFirewallApplicationFilter -Program $exe | Get-NetFirewallRule)
+            $rules | Format-Table DisplayName, Action, Enabled | Out-String | Write-Host
+            if ($rules.Count -ne 2 -or @($rules | Where-Object Action -ne 'Allow').Count) { throw 'wrong rules' }
+            if ((Get-ItemProperty $run).'Lumora Backup' -ne "`"$exe`"") { throw 'not set to start at sign-in' }
+          }
+          Get-Content "$env:APPDATA\LumoraBackup\server.log"
+          "" | powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1
+          if ((Get-ItemProperty $run).'Lumora Backup') { throw 'start at sign-in left' }
+          if (Get-Process lumora-backup -ErrorAction SilentlyContinue) { throw 'still running' }
+          if (Get-NetFirewallRule -DisplayName 'Lumora Backup*' -ErrorAction SilentlyContinue) { throw 'rules left' }
+          if (Test-Path $exe) { throw 'program left' }
+          # The port is taken: it must say so, not claim to be running.
+          $busy = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, 8765); $busy.Start()
+          $out = Install; Write-Host $out
+          $busy.Stop()
+          if ($out -notmatch 'did not start' -or $out -notmatch 'port 8765') { throw 'the failure was not shown' }
