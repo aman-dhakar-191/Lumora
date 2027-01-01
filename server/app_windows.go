@@ -202,12 +202,15 @@ func uninstallApp() {
 	if err := asAdministrator("-firewall", installedExe(), "-firewall-remove"); err != nil {
 		log.Printf("firewall: %v", err)
 	}
-	// A running program can't delete its own folder, so that happens a few seconds after it ends.
+	// A running program can't delete its own folder, so a command does it once this one has ended. It tries
+	// for a while, as Windows can hold the file a little longer.
 	cmd := exec.Command("cmd")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000,
-		CmdLine: `cmd /c ping -n 4 127.0.0.1 >nul & rmdir /s /q "` + installDir() + `"`}
+		CmdLine: fmt.Sprintf(`cmd /c for /l %%i in (1,1,30) do @if exist "%[1]s" (ping -n 2 127.0.0.1 >nul & rmdir /s /q "%[1]s")`, installDir())}
 	cmd.Dir = os.TempDir()
-	cmd.Start()
+	if err := cmd.Start(); err != nil {
+		log.Printf("removing the program: %v", err)
+	}
 	showError(appName + " was removed. Your backed-up photos and its settings are still there.")
 }
 
