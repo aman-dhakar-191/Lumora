@@ -87,6 +87,7 @@ class BackupActivity : ComponentActivity() {
         var pairing by remember { mutableStateOf(false) }
         var message by remember { mutableStateOf<String?>(null) }
         var includeDeleted by remember { mutableStateOf(false) }
+        var remind by remember { mutableStateOf(BackupReminder.isOn(context)) }
         var cleaning by remember { mutableStateOf<String?>(null) }
         var drive by remember { mutableStateOf<DriveSetup?>(null) }
         var allowed by remember { mutableStateOf(permitted()) }
@@ -95,12 +96,16 @@ class BackupActivity : ComponentActivity() {
             allowed = permitted()
             version++
         }
-        val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+        val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { version++ }
 
         LaunchedEffect(version, status.running) {
             val loaded = withContext(Dispatchers.IO) { BackupStore.locations(context) }
             locations = loaded
-            withContext(Dispatchers.IO) { BackupJob.sync(context) }
+            withContext(Dispatchers.IO) {
+                BackupJob.sync(context)
+                BackupReminder.sync(context)
+                if (!status.running) BackupReminder.check(context, onlyUpdate = true)
+            }
             if (loaded.isEmpty() || status.running) return@LaunchedEffect
             val (phone, now) = withContext(Dispatchers.IO) {
                 val phone = PhoneLibrary.load(context)
@@ -243,6 +248,17 @@ class BackupActivity : ComponentActivity() {
                     item {
                         Button(onClick = { start { BackupService.backUp(context) } }, enabled = !status.running,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Back up now") }
+                    }
+                    item {
+                        SettingsSwitch("Tell me when there's something to back up",
+                            if (remind && !BackupReminder.allowed(context)) "Notifications are off for Lumora. Turn this off and on to allow them."
+                            else "One quiet notification with how many are waiting.", remind) { on ->
+                            remind = on
+                            scope.launch(Dispatchers.IO) { BackupReminder.set(context, on) }
+                            if (on && Build.VERSION.SDK_INT >= 33 && !BackupReminder.allowed(context)) {
+                                notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
                     }
                     item { SectionLabel("Restore", Modifier.padding(top = 12.dp)) }
                     item {
