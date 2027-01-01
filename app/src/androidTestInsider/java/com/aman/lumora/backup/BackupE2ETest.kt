@@ -133,9 +133,10 @@ class BackupE2ETest {
 
         val red = jpeg(Color.RED)
         val big = ByteArray(9 * 1024 * 1024 + 7).also { Random(1).nextBytes(it) }
-        insert("DCIM/Camera", "a.jpg", "image/jpeg", red)
         insert("Pictures/Trips", "b.jpg", "image/jpeg", jpeg(Color.BLUE))
         insert("Pictures/Copy", "a-copy.jpg", "image/jpeg", red)
+        Thread.sleep(2_000)
+        insert("DCIM/Camera", "a.jpg", "image/jpeg", red)
         insert("DCIM/Camera", "v.mp4", "video/mp4", big)
         Thread.sleep(3_000)
         val library = LibraryStore(context)
