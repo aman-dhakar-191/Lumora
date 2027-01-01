@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -112,7 +113,93 @@ func openStore(dir string) (*Store, error) {
 			return nil, err
 		}
 	}
+	s.regroup()
 	return s, nil
+}
+
+// albumsDir holds one folder per Lumora album, beside the folders copied from the phone.
+const albumsDir = "Albums"
+
+// folderFor is the folder under "files" for meta: its Lumora album's, or else the phone folder. A file in
+// several albums is stored once: it stays in the one it is already in (current), or goes to the first.
+func folderFor(meta Meta, current string) string {
+	first := ""
+	for _, album := range meta.Albums {
+		name := cleanSegment(album)
+		if name == "" {
+			continue
+		}
+		folder := path.Join(albumsDir, name)
+		if strings.EqualFold(folder, current) {
+			return folder
+		}
+		if first == "" {
+			first = folder
+		}
+	}
+	if first != "" {
+		return first
+	}
+	return cleanFolder(meta.Path)
+}
+
+// place moves a stored file to the folder its albums now call for, and says whether it moved. A file that
+// can't be moved (open in another program, changed on the PC) stays, and is tried again next time.
+func (s *Store) place(it *Item) bool {
+	current := path.Dir(it.File)
+	if current == "." {
+		current = ""
+	}
+	want := folderFor(it.Meta, current)
+	if strings.EqualFold(want, current) || !s.onDisk(it) {
+		return false
+	}
+	meta := it.Meta
+	meta.Name = path.Base(it.File)
+	rel, err := s.freeName(want, meta.Name, it.Sha)
+	if err != nil {
+		return false
+	}
+	if err := os.MkdirAll(filepath.Dir(s.abs(rel)), 0o700); err != nil {
+		return false
+	}
+	old := s.abs(it.File)
+	if err := os.Rename(old, s.abs(rel)); err != nil {
+		return false
+	}
+	it.File = rel
+	s.dropEmptyDirs(filepath.Dir(old))
+	return true
+}
+
+// regroup places every file, which moves a backup made by an earlier version into album folders.
+func (s *Store) regroup() {
+	var moved []*Item
+	for _, sha := range s.order {
+		if it := s.items[sha]; s.place(it) {
+			moved = append(moved, it)
+		}
+	}
+	if len(moved) == 0 {
+		return
+	}
+	// If this can't be written the phone finds those files missing and sends them again, which lands on
+	// the moved copies.
+	if err := s.append(moved...); err != nil {
+		log.Printf("%s: noting moved files: %v", s.dir, err)
+		return
+	}
+	log.Printf("%s: moved %d files into their folders", s.dir, len(moved))
+}
+
+// dropEmptyDirs removes dir and its parents while empty; Remove refuses one with something in it.
+func (s *Store) dropEmptyDirs(dir string) {
+	root := filepath.Join(s.dir, "files")
+	for ; strings.HasPrefix(dir, root+string(os.PathSeparator)); dir = filepath.Dir(dir) {
+		if os.Remove(dir) != nil {
+			return
+		}
+	}
 }
 
 func (s *Store) indexPath() string { return filepath.Join(s.dir, "index.jsonl") }
@@ -299,7 +386,7 @@ func (s *Store) Commit(device, sha string, size int64, meta Meta) error {
 		os.Remove(p)
 		return errors.New("the file arrived damaged or changed; send it again")
 	}
-	rel, err := s.freeName(meta, sha)
+	rel, err := s.freeName(folderFor(meta, ""), meta.Name, sha)
 	if err != nil {
 		return err
 	}
@@ -326,14 +413,13 @@ func (s *Store) Commit(device, sha string, size int64, meta Meta) error {
 	return nil
 }
 
-// freeName is where to put a new file: its own folder and name, with part of the hash added when
-// a different file already has that name.
-func (s *Store) freeName(meta Meta, sha string) (string, error) {
-	name := cleanSegment(meta.Name)
+// freeName is where to put a file in folder: its own name, with part of the hash added when a different
+// file already has that name.
+func (s *Store) freeName(folder, original, sha string) (string, error) {
+	name := cleanSegment(original)
 	if name == "" {
 		name = "file-" + sha[:12]
 	}
-	folder := cleanFolder(meta.Path)
 	ext := path.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
 	for _, candidate := range []string{name, stem + " (" + sha[:8] + ")" + ext, stem + " (" + sha + ")" + ext} {
@@ -361,6 +447,7 @@ func (s *Store) SetMeta(metas map[string]Meta) error {
 	for sha, meta := range metas {
 		if it := s.items[sha]; it != nil {
 			it.Meta = meta
+			s.place(it)
 			changed = append(changed, it)
 		}
 	}
@@ -445,13 +532,7 @@ func (s *Store) Purge(now time.Time) (int, error) {
 				kept = append(kept, sha) // in use: try again later
 				continue
 			}
-			// Folders left empty go too; Remove refuses one that still has something in it.
-			root := filepath.Join(s.dir, "files")
-			for dir := filepath.Dir(p); strings.HasPrefix(dir, root+string(os.PathSeparator)); dir = filepath.Dir(dir) {
-				if os.Remove(dir) != nil {
-					break
-				}
-			}
+			s.dropEmptyDirs(filepath.Dir(p))
 		}
 		delete(s.items, sha)
 		purged++
