@@ -5,6 +5,7 @@ package com.aman.lumora.backup
 
 import android.accounts.Account
 import android.content.Context
+import android.os.SystemClock
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.ClearTokenRequest
@@ -51,7 +52,13 @@ object DriveAuth {
     fun tokens(context: Context, account: String): DriveTokens = object : DriveTokens {
         private val client = Identity.getAuthorizationClient(context.applicationContext)
 
+        // Google's tokens last an hour; asking again every few minutes is plenty.
+        private var kept: String? = null
+        private var keptAt = 0L
+
+        @Synchronized
         override fun token(): String {
+            kept?.let { if (SystemClock.elapsedRealtime() - keptAt < 5 * 60_000) return it }
             val result = try {
                 Tasks.await(client.authorize(request(account)), 60, TimeUnit.SECONDS)
             } catch (e: ExecutionException) {
@@ -64,10 +71,15 @@ object DriveAuth {
                 throw LocationDown("Google didn't answer.")
             }
             if (result.hasResolution()) throw DriveSignInNeeded()
-            return tokenOf(result)
+            return tokenOf(result).also {
+                kept = it
+                keptAt = SystemClock.elapsedRealtime()
+            }
         }
 
+        @Synchronized
         override fun refused(token: String) {
+            kept = null
             runCatching { Tasks.await(client.clearToken(ClearTokenRequest.builder().setToken(token).build()), 30, TimeUnit.SECONDS) }
         }
     }
