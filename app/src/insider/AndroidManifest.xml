@@ -31,6 +31,7 @@
         <activity android:name=".backup.BackupActivity" android:exported="false" />
         <service android:name=".backup.BackupService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".backup.BackupJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".backup.BackupReminderJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <!-- The QR scanner is fetched by Google Play services. -->
         <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />
         <!-- Tools for AI agents through Agent Bridge. Off until Settings > AI agents is turned on. -->

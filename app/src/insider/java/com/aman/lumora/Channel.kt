@@ -11,6 +11,7 @@ import com.aman.lumora.agent.LibraryChanges
 import com.aman.lumora.agent.agentSettingsItems
 import com.aman.lumora.agent.syncAgentSchedule
 import com.aman.lumora.backup.BackupJob
+import com.aman.lumora.backup.BackupReminder
 import com.aman.lumora.backup.backupSettingsItems
 import com.aman.lumora.memorybook.MemoryBookShareActivity
 import com.aman.lumora.memorybook.memoryBookSettingsItems
@@ -27,7 +28,11 @@ fun LazyListScope.channelSettingsItems(label: @Composable (String) -> Unit) {
 /** Runs while the gallery is open and calls [reload] when an AI agent has changed Lumora's albums. */
 suspend fun watchOutsideChanges(context: Context, reload: suspend () -> Unit) {
     syncAgentSchedule(context)
-    withContext(Dispatchers.IO) { BackupJob.sync(context) }
+    withContext(Dispatchers.IO) {
+        BackupJob.sync(context)
+        BackupReminder.sync(context)
+        BackupReminder.check(context, onlyUpdate = true)
+    }
     var seen = LibraryChanges.version.value
     LibraryChanges.version.collect { v ->
         if (v != seen) {

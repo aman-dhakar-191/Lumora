@@ -40,6 +40,7 @@ class BackupService : Service() {
             return START_NOT_STICKY
         }
         if (work?.isActive == true) return START_NOT_STICKY // one at a time
+        BackupReminder.cancel(this)
         work = scope.launch {
             val manager = getSystemService(NotificationManager::class.java)
             val watch = launch {
@@ -57,6 +58,7 @@ class BackupService : Service() {
                 if (result.isNotBlank()) {
                     manager.notify(FINISHED, notification(if (action == RESTORE) result else "Backup finished: $result", 0, 0, ongoing = false))
                 }
+                BackupReminder.check(applicationContext)
             } finally {
                 watch.cancel()
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -116,6 +118,9 @@ class BackupService : Service() {
 
         fun backUp(context: Context, location: String? = null) = start(context, Intent(context, BackupService::class.java)
             .setAction(BACK_UP).putExtra(LOCATION, location))
+
+        fun backUpFromNotification(context: Context): PendingIntent = PendingIntent.getForegroundService(context, 2,
+            Intent(context, BackupService::class.java).setAction(BACK_UP), PendingIntent.FLAG_IMMUTABLE)
 
         fun restore(context: Context, includeDeleted: Boolean) = start(context, Intent(context, BackupService::class.java)
             .setAction(RESTORE).putExtra(INCLUDE_DELETED, includeDeleted))
