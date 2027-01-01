@@ -56,12 +56,17 @@ const (
 // discover answers phones looking for a location they are paired with, for when the PC's address
 // changed or a USB cable made a new network. It gives away only the port; the phone still has to
 // prove the answer is really this PC with a sealed request.
-func discover(cfg *Config, port int) {
+func discover(cfg *Config, port int) (stop func()) {
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: port})
 	if err != nil {
 		log.Printf("discovery is off: %v", err)
-		return
+		return func() {}
 	}
+	go answer(cfg, port, conn)
+	return func() { conn.Close() }
+}
+
+func answer(cfg *Config, port int, conn *net.UDPConn) {
 	buf := make([]byte, 256)
 	for {
 		n, from, err := conn.ReadFromUDP(buf)
