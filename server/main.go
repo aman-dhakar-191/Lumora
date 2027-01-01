@@ -24,17 +24,19 @@ func main() {
 	dir := flag.String("config", defaultDir, "folder for the settings and log")
 	flag.Parse()
 
-	cfg, err := loadConfig(*dir)
-	if err != nil {
-		log.Fatalf("settings: %v", err)
-	}
-	// Built as a windowless program on Windows, so the log file is where messages go.
+	// Built as a windowless program on Windows, so the log file is where messages go. It is opened first,
+	// so that a problem with the settings is written down too.
+	os.MkdirAll(*dir, 0o700)
 	logPath := filepath.Join(*dir, "server.log")
 	if info, err := os.Stat(logPath); err == nil && info.Size() > 5<<20 {
 		os.Rename(logPath, logPath+".old")
 	}
 	if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 		log.SetOutput(&tee{f, os.Stderr})
+	}
+	cfg, err := loadConfig(*dir)
+	if err != nil {
+		log.Fatalf("settings: %v", err)
 	}
 
 	server := newServer(cfg)

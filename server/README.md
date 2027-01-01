@@ -6,13 +6,14 @@ Settings > Backup in Lumora (Insider build).
 ## Install
 
 1. Download `lumora-backup-windows.zip` from the newest "Lumora Backup server" release and unzip it.
-2. Double-click `install.cmd` and allow the administrator prompt. The program is not code-signed, so Windows
-   may warn first: choose **More info > Run anyway**.
+2. Double-click `install.cmd` (not "Run as administrator"). Windows asks for administrator permission for
+   one step only, the firewall rule that lets your phone reach the PC. The program is not code-signed, so
+   Windows may warn first: choose **More info > Run anyway**.
 3. The setup page opens at <http://127.0.0.1:8766> (it can only be opened on the PC itself). Add a location:
    a name and a folder, on this PC or a plugged-in drive.
 4. Tap **Pair a phone**. On the phone: Lumora > Settings > Backup > Add a backup location > Scan.
 
-It starts when you sign in to Windows. Uploads wait while the PC is asleep or signed out.
+It runs as you, not as administrator, and starts when you sign in to Windows. Uploads wait while the PC is asleep or signed out.
 Turn on BitLocker or Device encryption for the drive, and keep a second copy of the folder elsewhere:
 one disk can die.
 
