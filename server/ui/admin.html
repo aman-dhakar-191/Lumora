@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lumora Backup</title>
+<link rel="icon" href="/ui/icon.png">
+<style>
+@font-face{font-family:Outfit;font-weight:600;src:url(/ui/outfit_semibold.ttf)}
+@font-face{font-family:Manrope;font-weight:400;src:url(/ui/manrope_regular.ttf)}
+@font-face{font-family:Manrope;font-weight:600 700;src:url(/ui/manrope_semibold.ttf)}
+*{box-sizing:border-box}
+body{margin:0;padding:32px 20px;background:#0f1118;color:#f2f1f7;font:15px/1.5 Manrope,system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+h1,h2,.num,summary b{font-family:Outfit,system-ui,sans-serif;font-weight:600;margin:0}
+h1{font-size:32px}h2{font-size:22px}
+header{display:flex;justify-content:space-between;align-items:center}
+.pill{background:#14291f;color:#5fd39a;border-radius:999px;padding:6px 14px;font-size:14px;font-weight:600}
+.card{background:#181b24;border-radius:24px;padding:24px;display:flex;flex-direction:column;gap:16px}
+.ask{border:2px solid #c5a6ff}
+.muted{color:#a8acbd}.faint{color:#8f95a7;font-size:14px;overflow-wrap:anywhere}
+.warn{background:#2a1a1f;color:#ff8a8a;border-radius:16px;padding:14px 20px;margin:0}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.stats div{background:#1f2330;border-radius:16px;padding:16px}
+.num{font-size:28px;display:block}.stats span:last-child{color:#a8acbd;font-size:14px}
+.line{border-top:1px solid #2c3040;padding-top:12px}
+.phone{display:flex;align-items:center;gap:14px}
+.phone .name{flex:1;min-width:0;font-weight:600}.phone .name small{display:block;font-weight:400;color:#8f95a7}
+.avatar{width:40px;height:40px;border-radius:999px;background:#c5a6ff;color:#0f1118;display:flex;align-items:center;justify-content:center;font-weight:700}
+label.switch{display:flex;justify-content:space-between;align-items:center;min-height:48px;cursor:pointer;gap:16px}
+label.switch input{appearance:none;flex:none;width:44px;height:26px;border-radius:999px;background:#272b3a;position:relative;cursor:pointer;margin:0}
+label.switch input:before{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:999px;background:#8f95a7;transition:left .15s}
+label.switch input:checked{background:#c5a6ff}label.switch input:checked:before{left:21px;background:#0f1118}
+.buttons{display:flex;gap:12px;flex-wrap:wrap}
+button{font:600 15px Manrope,system-ui,sans-serif;min-height:44px;padding:0 22px;border:0;border-radius:999px;background:#c5a6ff;color:#0f1118;cursor:pointer}
+button.quiet{background:#272b3a;color:#f2f1f7}
+button.danger{background:transparent;color:#ff8a8a}
+button.text{background:transparent;color:#c5a6ff;padding:0 10px}
+:focus-visible{outline:2px solid #c5a6ff;outline-offset:2px}
+form{margin:0}
+details{background:#181b24;border-radius:20px;padding:0 24px}
+summary{cursor:pointer;padding:18px 0;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:16px}
+summary::-webkit-details-marker{display:none}
+summary b{display:block;font-size:18px}summary small{color:#a8acbd;font-size:14px}
+summary em{font-style:normal;background:#272b3a;border-radius:999px;padding:8px 18px;font-weight:600}
+details[open] summary em{visibility:hidden}
+details form{display:flex;flex-direction:column;gap:10px;padding-bottom:22px;align-items:flex-start}
+details details{background:transparent;padding:0;align-self:stretch}details details summary{padding:6px 0}
+input[type=text],input[type=url],input[type=password],textarea{width:100%;min-height:44px;padding:8px 14px;border-radius:12px;border:1px solid #2c3040;background:#0f1118;color:inherit;font:inherit}
+textarea{height:88px;color:#a8acbd}
+img.qr{image-rendering:pixelated;width:320px;max-width:100%;background:#fff;padding:16px;border-radius:16px;align-self:center}
+footer{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;color:#8f95a7;font-size:14px}
+footer .grow{flex:1}
+@media (max-width:520px){.stats{grid-template-columns:1fr}}
+</style></head><body>
+<main>
+<header><h1>Lumora Backup</h1><span class="pill">Running</span></header>
+{{with .Error}}<p class="warn" role="alert">{{.}}</p>{{end}}
+{{range .Waiting}}<section class="card ask"><h2>{{.Device}} wants to restore from or clean up {{.Location}}</h2>
+<div class="muted">Approve only if you just tapped Restore or Clean up on that phone. It lasts one hour, and lets the phone read the backup and move files to the bin.</div>
+<div class="buttons">
+<form method="post" action="/decide"><input type="hidden" name="token" value="{{$.Token}}"><input type="hidden" name="device" value="{{.ID}}"><input type="hidden" name="yes" value="1"><button>Approve</button></form>
+<form method="post" action="/decide"><input type="hidden" name="token" value="{{$.Token}}"><input type="hidden" name="device" value="{{.ID}}"><button class="quiet">Don't approve</button></form>
+</div></section>{{end}}
+{{if .QR}}<section class="card"><h2>Pair a phone with {{.QRName}}</h2>
+<div class="muted">On the phone: Lumora, Settings, Backup, Add a backup location. The code works once, for 10 minutes. Don't share a picture of it.</div>
+<img class="qr" src="{{.QR}}" alt="Pairing code">
+<details><summary class="muted">Camera not working? Type or paste this instead</summary><textarea readonly>{{.QRText}}</textarea></details>
+<div class="buttons"><form method="get" action="/"><button class="quiet">Done</button></form></div></section>{{end}}
+{{range .Locations}}<section class="card">
+<div><h2>{{.Name}}</h2><div class="faint">{{.Dir}}</div></div>
+{{if .Available}}<div class="stats">
+<div><span class="num">{{.Files}}</span><span>photos and videos</span></div>
+<div><span class="num">{{.Free}}</span><span>free on this drive</span></div>
+<div><span class="num">{{.LastSeen}}</span><span>phone last seen</span></div>
+</div>{{else}}<p class="warn">This folder is not available. Is the drive plugged in?</p>{{end}}
+{{range .Devices}}<div class="phone line"><span class="avatar" aria-hidden="true">{{.Initial}}</span><span class="name">{{.Name}}<small>last seen {{.Seen}}</small></span>
+<form method="post" action="/unpair" onsubmit="return confirm('Remove this phone? It can no longer back up or restore.')"><input type="hidden" name="token" value="{{$.Token}}"><input type="hidden" name="device" value="{{.ID}}"><button class="danger">Remove</button></form></div>{{end}}
+{{if .Binned}}<div class="line muted">{{.Binned}} removed on a phone and waiting in the bin. Each is deleted for good 30 days after it was removed.
+<form method="post" action="/unremove"><input type="hidden" name="token" value="{{$.Token}}"><input type="hidden" name="id" value="{{.ID}}"><button class="text">Bring them all back</button></form></div>{{end}}
+<form method="post" action="/location" class="line"><input type="hidden" name="token" value="{{$.Token}}"><input type="hidden" name="id" value="{{.ID}}">
+<label class="switch">Accept backups<input type="checkbox" name="receive" {{if .Receive}}checked{{end}} onchange="this.form.submit()"></label>
+<label class="switch">Allow restoring<input type="checkbox" name="restore" {{if .Restore}}checked{{end}} onchange="this.form.submit()"></label>
+<label class="switch">Ask me here before a restore<input type="checkbox" name="approval" {{if .RestoreApproval}}checked{{end}} onchange="this.form.submit()"></label>
+</form>
+<div class="buttons">
+<form method="post" action="/pair"><input type="hidden" name="token" value="{{$.Token}}"><input type="hidden" name="id" value="{{.ID}}"><button>Pair a phone</button></form>
+{{if .Available}}<form method="post" action="/open"><input type="hidden" name="token" value="{{$.Token}}"><input type="hidden" name="id" value="{{.ID}}"><button class="quiet">Open folder</button></form>{{end}}
+</div></section>{{end}}
+<details {{if not .Locations}}open{{end}}><summary><span><b>Add a backup location</b><small>A folder on this PC or a plugged-in drive</small></span><em>Open</em></summary>
+<form method="post" action="/add"><input type="hidden" name="token" value="{{.Token}}">
+<input type="text" name="name" aria-label="Name" placeholder="Name, like Home PC" value="{{.DefaultName}}">
+<input type="text" name="dir" aria-label="Folder" placeholder="Folder" value="{{.DefaultDir}}">
+<small class="muted">Turn on drive encryption (BitLocker or Device encryption) so a stolen drive can't be read.</small>
+<button>Add location</button></form></details>
+<details><summary><span><b>Away from home</b><small>{{if .PublicURL}}{{.PublicURL}}{{else}}Off. Backs up on home Wi-Fi and USB only{{end}}</small></span><em>Open</em></summary>
+<form method="post" action="/public"><input type="hidden" name="token" value="{{.Token}}">
+<small class="muted">The address your Cloudflare Tunnel serves. Leave empty to back up only at home. Pair again after changing it.</small>
+<input type="url" name="url" aria-label="Address" placeholder="https://backup.example.com" value="{{.PublicURL}}">
+<details><summary class="muted">Cloudflare Access service token (optional)</summary>
+<input type="text" name="accessId" aria-label="Client ID" placeholder="Client ID" value="{{.AccessID}}" autocomplete="off">
+<input type="password" name="accessSecret" aria-label="Client secret" placeholder="Client secret (leave empty to keep)" autocomplete="off"></details>
+<button class="quiet">Save</button></form></details>
+<footer><span>Version {{.Version}}. {{.Update}}</span><span class="grow"></span>
+{{if .CanUpdate}}<form method="post" action="/update"><input type="hidden" name="token" value="{{.Token}}"><button class="text">Check for updates</button></form>{{end}}
+<form method="post" action="/quit" onsubmit="return confirm('Stop Lumora Backup? Phones can\'t back up until you open it again.')"><input type="hidden" name="token" value="{{.Token}}"><button class="text">Quit</button></form></footer>
+</main>
+{{if not .QR}}<script>
+// Shows new restore requests, without wiping anything being typed.
+let typed = false;
+document.addEventListener('input', () => typed = true);
+setInterval(() => { if (!typed && !document.querySelector('details[open]')) location.replace('/') }, 5000);
+</script>{{end}}
+</body></html>

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,6 +46,10 @@ type Server struct {
 	pairings map[string]pairing   // by pairing id
 	approved map[string]*approval // by device id
 	now      func() time.Time
+
+	lastCall atomic.Int64 // when a paired phone last asked for something, in Unix seconds
+	updater  *updater     // nil when this build doesn't update itself
+	quit     func()
 }
 
 func newServer(cfg *Config) *Server {
@@ -229,6 +234,7 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request) {
 
 	s.cfg.mu.Lock()
 	dev.LastSeen = s.now().UnixMilli()
+	s.lastCall.Store(time.Now().Unix())
 	receive, restore, needsApproval, locID, locName, dir := loc.Receive, loc.Restore, loc.RestoreApproval, loc.ID, loc.Name, loc.Dir
 	public := s.cfg.PublicURL
 	port := s.cfg.Port
