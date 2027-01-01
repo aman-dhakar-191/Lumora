@@ -228,6 +228,7 @@ func seenAt(ms int64, layout string) string {
 func (a *admin) render(w http.ResponseWriter, data adminData) {
 	data.Token = a.token
 	data.Version = version
+	data.Update = "Updates are not set up yet."
 	if a.s.updater != nil {
 		data.CanUpdate, data.Update = a.s.updater.status()
 	}

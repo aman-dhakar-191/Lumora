@@ -214,6 +214,9 @@ func uninstallApp() {
 // openWindow shows the page in its own window, without a browser's address bar and tabs, using Edge, which
 // comes with Windows. Without Edge it opens in the default browser.
 func openWindow(page string) {
+	if quiet() {
+		return
+	}
 	for _, base := range []string{os.Getenv("ProgramFiles(x86)"), os.Getenv("ProgramFiles"), os.Getenv("LOCALAPPDATA")} {
 		edge := filepath.Join(base, "Microsoft", "Edge", "Application", "msedge.exe")
 		if _, err := os.Stat(edge); base != "" && err == nil {
@@ -227,12 +230,14 @@ func openWindow(page string) {
 
 func openFolder(dir string) error { return exec.Command("explorer", dir).Start() }
 
+// quiet is set by automated checks, which have nobody to press OK or close a window.
+func quiet() bool { return os.Getenv("LUMORA_QUIET") != "" }
+
 var messageBox = syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW")
 
 func showError(message string) {
 	log.Print(message)
-	// Automated checks have nobody to press OK.
-	if os.Getenv("LUMORA_NO_DIALOG") != "" {
+	if quiet() {
 		return
 	}
 	text, _ := syscall.UTF16PtrFromString(message)
