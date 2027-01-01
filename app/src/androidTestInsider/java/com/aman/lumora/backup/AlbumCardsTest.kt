@@ -36,29 +36,33 @@ class AlbumCardsTest {
         context.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
     }
 
-    private fun find(text: String): AccessibilityNodeInfo? {
-        repeat(30) {
-            instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(text)?.firstOrNull()?.let { return it }
-            Thread.sleep(500)
-        }
+    // Compose does not answer findAccessibilityNodeInfosByText, so the tree is walked by hand.
+    private fun walk(node: AccessibilityNodeInfo?, text: String): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.text?.toString() == text) return node
+        for (i in 0 until node.childCount) walk(node.getChild(i), text)?.let { return it }
         return null
     }
 
-    // Exact text with something tappable around it: a plain search also matches the screen's subtitle.
-    private fun click(text: String) {
-        var target: AccessibilityNodeInfo? = null
-        for (attempt in 1..30) {
-            target = instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(text).orEmpty()
-                .filter { it.text?.toString() == text }
-                .firstNotNullOfOrNull { match ->
-                    var node: AccessibilityNodeInfo? = match
-                    while (node != null && !node.isClickable) node = node.parent
-                    node
-                }
-            if (target != null) break
+    private fun dump(node: AccessibilityNodeInfo?, depth: Int = 0) {
+        if (node == null) return
+        Log.i("E2E", " ".repeat(depth) + "${node.className} text=${node.text} clickable=${node.isClickable}")
+        for (i in 0 until node.childCount) dump(node.getChild(i), depth + 1)
+    }
+
+    private fun find(text: String): AccessibilityNodeInfo? {
+        repeat(30) {
+            walk(instrumentation.uiAutomation.rootInActiveWindow, text)?.let { return it }
             Thread.sleep(500)
         }
-        assertTrue("can't tap $text", target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+        dump(instrumentation.uiAutomation.rootInActiveWindow)
+        return null
+    }
+
+    private fun click(text: String) {
+        var node = find(text)
+        while (node != null && !node.isClickable) node = node.parent
+        assertTrue("can't tap $text", node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
         Thread.sleep(1_500)
     }
 
