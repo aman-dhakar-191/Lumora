@@ -1,0 +1,6 @@
+# npx wrangler deploy
+name = "lumora-passkey"
+main = "worker.js"
+compatibility_date = "2027-01-01"
+routes = [{ pattern = "lumora.noctan.dev", custom_domain = true }]
+workers_dev = false

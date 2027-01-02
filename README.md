@@ -31,7 +31,10 @@ gradle :app:assembleDebug
 Settings > Backup copies photos and videos to one or more locations:
 
 - **A program on your own PC**, sealed with a key from pairing. See [server/README.md](server/README.md).
-- **Google Drive**, encrypted on the phone with a passphrase, in a "Lumora Backup" folder. It uses the
+- **Google Drive**, encrypted on the phone, in a "Lumora Backup" folder. A passkey (with a recovery code that must
+  be written down) or a passphrase opens it. Passkeys belong to `lumora.noctan.dev`, which must serve the file in
+  [passkey/](passkey/) so that Android lets Lumora use them; the site and the release signing key must not change.
+  It uses the
   `drive.file` scope, so Lumora sees only its own files. Setup is in the Google Cloud project that already holds
   MemoryBook sign-in (`mynote-d76ff`): turn on the Google Drive API, and set the OAuth app's publishing status to
   "In production" (in "Testing", Google ends the permission after 7 days).

@@ -1,8 +1,9 @@
 // How a Google Drive backup is sealed. Everything is encrypted on the phone: Google gets no photo, name, date or
 // place, only how many files there are and how big. Pure JVM, so it is unit tested.
 //
-// A random 256-bit key seals the backup. It is kept in Drive wrapped by a key made from the owner's passphrase
-// (PBKDF2-SHA256), so a new phone needs only the passphrase. Each file has its own key (from a random salt) and is
+// A random 256-bit key seals the backup. It is kept in Drive wrapped: by the owner's passkey (see BackupPasskeys)
+// and a recovery code, and in older backups by a passphrase (PBKDF2-SHA256). Any one of them opens it on a new
+// phone. Each file has its own key (from a random salt) and is
 // sealed in 1 MiB parts with AES-256-GCM; a part is bound to its position and to the file's length.
 package com.aman.lumora.backup
 
@@ -67,8 +68,59 @@ object DriveCrypto {
         return header to key
     }
 
+    /** A new backup with no way in yet: add a passkey and a recovery code before keeping it in Drive. */
+    fun newVault(): Pair<JSONObject, ByteArray> =
+        JSONObject().put("v", 2).put("id", Wire.hex(randomBytes(12))) to randomBytes(32)
+
+    fun hasPasskey(header: JSONObject) = header.has("passkey")
+    fun hasPassphrase(header: JSONObject) = header.has("kdf")
+
+    private fun slotKey(slot: String, secret: ByteArray, salt: ByteArray) =
+        Wire.hkdf(secret, salt, "lumora drive $slot 1".toByteArray())
+
+    /** Another way in: [key] wrapped by [secret], which must be random and long (not something typed from memory). */
+    private fun lock(header: JSONObject, slot: String, secret: ByteArray, key: ByteArray): JSONObject {
+        val salt = randomBytes(SALT)
+        val wrapped = sealSmall(slotKey(slot, secret, salt), key, "lumora drive key $slot|${header.getString("id")}")
+        return JSONObject().put("salt", Wire.base64(salt)).put("key", Wire.base64(wrapped)).also { header.put(slot, it) }
+    }
+
+    private fun unlock(header: JSONObject, slot: String, secret: ByteArray): ByteArray? {
+        val json = header.optJSONObject(slot) ?: return null
+        return try {
+            openSmall(slotKey(slot, secret, Wire.fromBase64(json.getString("salt"))), Wire.fromBase64(json.getString("key")),
+                "lumora drive key $slot|${header.getString("id")}")
+        } catch (e: javax.crypto.AEADBadTagException) {
+            null
+        }
+    }
+
+    /** [prfSalt] is what the passkey was asked with, needed to get the same secret again. */
+    fun addPasskey(header: JSONObject, key: ByteArray, made: PasskeyMade, prfSalt: ByteArray) {
+        lock(header, "passkey", made.secret, key).put("site", PASSKEY_SITE).put("credential", made.credentialId)
+            .put("prfSalt", Wire.base64(prfSalt))
+    }
+
+    fun openPasskey(header: JSONObject, secret: ByteArray): ByteArray? = unlock(header, "passkey", secret)
+
+    // Crockford's base 32: no I, L, O or U, so a hand-written code can't be misread.
+    private const val CODE = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+    /** 120 random bits as XXXX-XXXX-XXXX-XXXX-XXXX-XXXX. */
+    fun recoveryCode(): String = randomBytes(24).map { CODE[it.toInt() and 31] }.joinToString("").chunked(4).joinToString("-")
+
+    fun normalizeCode(typed: String): String = typed.uppercase().replace('O', '0').replace('I', '1').replace('L', '1')
+        .filter { it in CODE }
+
+    fun addRecovery(header: JSONObject, key: ByteArray, code: String) {
+        lock(header, "recovery", normalizeCode(code).toByteArray(), key)
+    }
+
+    fun openRecovery(header: JSONObject, typed: String): ByteArray? = unlock(header, "recovery", normalizeCode(typed).toByteArray())
+
     /** The backup's key, or null when the passphrase is wrong. */
     fun openVault(header: JSONObject, passphrase: CharArray): ByteArray? {
+        if (!hasPassphrase(header) && hasPasskey(header)) return null
         if (header.optInt("v") != 1 || header.optString("kdf") != "pbkdf2-sha256") {
             throw IOException("This backup was made by a newer Lumora")
         }

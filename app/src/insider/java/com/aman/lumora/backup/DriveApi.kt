@@ -188,6 +188,12 @@ class DriveApi(
             mapOf("Content-Type" to "multipart/related; boundary=$boundary"), body)).getString("id")
     }
 
+    /** Replaces the content of a small file, in one go. */
+    fun replaceSmall(id: String, content: ByteArray) {
+        json(raw("PATCH", "$HOST/upload/drive/v3/files/${encode(id)}?uploadType=media&fields=id",
+            mapOf("Content-Type" to "application/octet-stream"), content))
+    }
+
     /** The file's bytes, all of them or from..to inclusive. */
     fun read(id: String, from: Long? = null, to: Long? = null): ByteArray {
         val range = if (from != null) mapOf("Range" to "bytes=$from-$to") else emptyMap()
