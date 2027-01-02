@@ -297,7 +297,7 @@ class BackupActivity : ComponentActivity() {
             SheetChoice("Type or paste the code", false) { adding = false; typing = true }
         }
         drive?.let { setup ->
-            DrivePassphraseDialog(setup, onDismiss = { drive = null }) { added ->
+            DriveLockDialog(setup, onDismiss = { drive = null }) { added ->
                 drive = null
                 message = "Google Drive is connected. Nothing is uploaded until you tap Back up now or turn on automatic backup."
                 version++
@@ -345,6 +345,7 @@ class BackupActivity : ComponentActivity() {
         }
         var about by remember(location.id) { mutableStateOf("Checking…") }
         var choosing by remember { mutableStateOf(false) }
+        var passkey by remember(location.id) { mutableStateOf(false) }
         var removing by remember { mutableStateOf(false) }
         LaunchedEffect(location.id, checked, status.running) {
             if (location.isDrive) {
@@ -416,6 +417,9 @@ class BackupActivity : ComponentActivity() {
                     }
                 }
                 item { SettingsValue("Clean up this backup", "Review") { onCleanUp() } }
+                if (location.isDrive && BackupPasskeys.supported) item {
+                    SettingsValue("Unlock with a passkey", if (location.passkey) "On" else "Set up") { passkey = true }
+                }
                 if (location.isDrive) item {
                     Note("Files are locked on this phone before they go to Drive. 500 MB is always left free, so Gmail keeps working.")
                 }
@@ -427,6 +431,11 @@ class BackupActivity : ComponentActivity() {
             }
         }
 
+        if (passkey) PasskeySetupDialog(location, onDismiss = { passkey = false }) {
+            passkey = false
+            // Reads the location again, so the row says On.
+            onChange { it }
+        }
         if (choosing) ActionSheet("What to back up", onDismiss = { choosing = false }, fullHeight = true) {
             SheetChoice("All photos and videos", location.everything) { onChange { it.copy(everything = true) } }
             SheetChoice("Chosen albums", !location.everything) { onChange { it.copy(everything = false) } }

@@ -112,6 +112,10 @@ class PretendDrive : DriveHttp {
         }
         val id = path.substringAfterLast('/')
         val file = files[id] ?: return error(404, "notFound")
+        if (path.startsWith("/upload/") && method == "PATCH" && query["uploadType"] == "media") {
+            file.content = bytes
+            return reply(200, describe(file))
+        }
         return when (method) {
             "GET" -> if (query["alt"] == "media") {
                 val range = headers["Range"]?.removePrefix("bytes=")

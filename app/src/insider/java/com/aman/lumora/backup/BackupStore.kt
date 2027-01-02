@@ -31,7 +31,9 @@ data class BackupLocation(
     val kind: String = PC,
     /** Drive only: the Google account and the folder. */
     val account: String = "",
-    val folderId: String = ""
+    val folderId: String = "",
+    /** Drive only: a passkey opens the backup. */
+    val passkey: Boolean = false
 ) {
     val isDrive: Boolean get() = kind == DRIVE
     fun client() = BackupClient(deviceId, key, Endpoint(id, urls, accessId, accessSecret))
@@ -78,7 +80,7 @@ object BackupStore {
                 o.getJSONArray("urls").strings(), o.optString("accessId"), o.optString("accessSecret"),
                 o.optBoolean("auto", true), o.optBoolean("everything", true), o.optJSONArray("chosen").strings().toSet(),
                 o.optLong("lastRun"), o.optString("lastMessage"), o.optString("kind", BackupLocation.PC),
-                o.optString("account"), o.optString("folder"))
+                o.optString("account"), o.optString("folder"), o.optBoolean("passkey"))
         }
     }
 
@@ -89,7 +91,7 @@ object BackupStore {
                     .put("urls", JSONArray(l.urls)).put("accessId", l.accessId).put("accessSecret", l.accessSecret)
                     .put("auto", l.auto).put("everything", l.everything).put("chosen", JSONArray(l.chosen.toList()))
                     .put("lastRun", l.lastRun).put("lastMessage", l.lastMessage).put("kind", l.kind)
-                    .put("account", l.account).put("folder", l.folderId))
+                    .put("account", l.account).put("folder", l.folderId).put("passkey", l.passkey))
             }
         }))
     }

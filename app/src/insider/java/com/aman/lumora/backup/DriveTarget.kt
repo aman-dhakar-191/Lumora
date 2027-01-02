@@ -42,6 +42,18 @@ object DriveVault {
         }
     }
 
+    /** The folder's header as it is now, or null when it has none. */
+    fun read(api: DriveApi, folder: String): DriveFolder? {
+        val header = api.list("'$folder' in parents and name = '$HEADER_NAME' and trashed = false", "id").firstOrNull()
+            ?: return null
+        val id = header.getString("id")
+        return DriveFolder(folder, id, JSONObject(String(api.read(id), Charsets.UTF_8)))
+    }
+
+    /** Rewrites the header, which holds the ways into the backup. The files stay as they are. */
+    fun save(api: DriveApi, folder: DriveFolder, header: JSONObject) =
+        api.replaceSmall(folder.headerId, header.toString().toByteArray())
+
     fun create(api: DriveApi, header: JSONObject): String {
         val folder = api.createFolder(JSONObject().put("name", FOLDER_NAME).put("mimeType", FOLDER_TYPE)
             .put("appProperties", JSONObject().put("lumora", "backup")))
